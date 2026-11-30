@@ -409,9 +409,9 @@ fn read_slot(session: &mut probe_rs::Session, query: &SlotQuery) -> Result<SlotS
     };
 
     let message = if header_valid && trailer_valid {
-        "有效镜像，trailer 已初始化".to_string()
+        "镜像头有效（未校验哈希/签名），trailer 已初始化".to_string()
     } else if header_valid {
-        "有效镜像，尚未执行过 swap（trailer 未初始化）".to_string()
+        "镜像头有效（未校验哈希/签名），trailer 未初始化".to_string()
     } else if magic == 0xFFFF_FFFF {
         "空槽（擦除态）".to_string()
     } else {

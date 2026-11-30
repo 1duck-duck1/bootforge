@@ -107,6 +107,13 @@ export function SlotStatusPanel() {
           ))}
         </div>
       )}
+
+      {slotStatuses.length > 0 && (
+        <p className="mt-2 text-[10px] leading-relaxed text-muted-foreground/70">
+          仅读取镜像头与 trailer，不校验哈希和 ECDSA 签名；镜像能否启动以 MCUboot
+          日志为准。
+        </p>
+      )}
     </div>
   );
 }
