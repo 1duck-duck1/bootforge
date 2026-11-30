@@ -1,5 +1,6 @@
 # Keil MDK build outputs
 Keil_App/MDK-ARM/Keil_App/
+Keil_App/MDK-ARM/Keil_App_Flash/
 Keil_OTA_Boot/MDK-ARM/Keil_OTA_Boot/
 **/*.uvguix.*
 **/*.uvoptx
