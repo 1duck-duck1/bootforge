@@ -55,6 +55,8 @@ interface OtaStore {
   connectionInfo: ConnectionInfo | null;
   // 目标芯片
   selectedChip: string;
+  /** 最近成功连接过的芯片（probe-rs 规范名），持久化 */
+  recentChips: string[];
   chipInfo: ChipInfo | null;
   chipInfoError: string | null;
   chipResults: string[];
@@ -70,6 +72,7 @@ interface OtaStore {
   refreshProbes: () => Promise<void>;
   setSelectedProbe: (probeId: string) => void;
   setSelectedChip: (chip: string) => void;
+  addRecentChip: (chip: string) => void;
   searchChipOptions: (query: string) => Promise<void>;
   loadChipInfo: (chip?: string) => Promise<void>;
   connect: () => Promise<void>;
@@ -96,6 +99,7 @@ export const useOtaStore = create<OtaStore>()(
       connected: false,
       connectionInfo: null,
       selectedChip: "",
+      recentChips: [],
       chipInfo: null,
       chipInfoError: null,
       chipResults: [],
@@ -211,6 +215,11 @@ export const useOtaStore = create<OtaStore>()(
         void get().loadChipInfo(chip);
       },
 
+      addRecentChip: (chip) =>
+        set((s) => ({
+          recentChips: [chip, ...s.recentChips.filter((item) => item !== chip)].slice(0, 6),
+        })),
+
       searchChipOptions: async (query) => {
         const needle = query.trim();
         if (!needle) {
@@ -256,6 +265,9 @@ export const useOtaStore = create<OtaStore>()(
           const target = await connectTarget(selectedProbeId, selectedChip);
           const status = await getConnectionStatus();
           set({ connected: status.connected, connectionInfo: status.info });
+          if (status.connected) {
+            get().addRecentChip(target.name);
+          }
           void get().loadChipInfo(target.name);
           const chipId =
             target.chip_id !== null ? `，芯片ID 0x${target.chip_id.toString(16).toUpperCase()}` : "";
@@ -322,14 +334,17 @@ export const useOtaStore = create<OtaStore>()(
       merge: (persisted, current) => {
         const saved = (persisted ?? {}) as Partial<{
           form: Partial<SignForm>;
+          recentChips: string[];
         }>;
         return {
           ...current,
           form: { ...current.form, ...saved.form },
+          recentChips: saved.recentChips ?? current.recentChips,
         };
       },
       partialize: (state) => ({
         form: state.form,
+        recentChips: state.recentChips,
       }),
     }
   )

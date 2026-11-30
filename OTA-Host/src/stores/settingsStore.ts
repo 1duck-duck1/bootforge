@@ -25,7 +25,7 @@ export interface PartitionSettings {
 export const DEFAULT_TOOLCHAIN: ToolchainSettings = {
   python: "python",
   imgtool: "d:\\A_Github\\mcuboot-main\\mcuboot-main\\scripts\\imgtool.py",
-  keyPath: "d:\\A_Github\\mcuboot-main\\mcuboot-main\\root-ec-p256.pem",
+  keyPath: "d:\\A_Github\\ota-keys\\root-ec-p256.pem",
 };
 
 export const DEFAULT_PARTITION: PartitionSettings = {

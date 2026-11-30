@@ -28,6 +28,10 @@ interface SerialOtaStore {
   /** 面板内手动选择的固件；为空时退回签名结果/表单路径 */
   imagePath: string | null;
   setImagePath: (path: string | null) => void;
+  /** 用户显式移除的固件路径；再次选择或重新签名时清除 */
+  removedPath: string | null;
+  removeImage: (path: string | null) => void;
+  restoreImage: () => void;
   start: (imagePath: string, denyDowngrade: boolean) => Promise<void>;
   readDeviceInfo: () => Promise<void>;
   cancel: () => Promise<void>;
@@ -46,8 +50,13 @@ export const useSerialOtaStore = create<SerialOtaStore>((set, get) => ({
   deviceInfo: null,
   readingDevice: false,
   imagePath: null,
+  removedPath: null,
 
-  setImagePath: (path) => set({ imagePath: path }),
+  setImagePath: (path) => set({ imagePath: path, removedPath: null }),
+
+  removeImage: (path) => set({ imagePath: null, removedPath: path }),
+
+  restoreImage: () => set({ removedPath: null }),
 
   start: async (imagePath, denyDowngrade) => {
     if (get().running) return;

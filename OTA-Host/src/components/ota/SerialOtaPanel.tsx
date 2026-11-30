@@ -17,6 +17,7 @@ import {
   Rocket,
   ScrollText,
   ShieldCheck,
+  X,
 } from "lucide-react";
 import { useOtaStore } from "@/stores/otaStore";
 import { useSerialStore } from "@/stores/serialStore";
@@ -117,6 +118,9 @@ export function SerialOtaPanel() {
   const readDeviceInfo = useSerialOtaStore((s) => s.readDeviceInfo);
   const manualPath = useSerialOtaStore((s) => s.imagePath);
   const setImagePath = useSerialOtaStore((s) => s.setImagePath);
+  const removedPath = useSerialOtaStore((s) => s.removedPath);
+  const removeImage = useSerialOtaStore((s) => s.removeImage);
+  const restoreImage = useSerialOtaStore((s) => s.restoreImage);
   const start = useSerialOtaStore((s) => s.start);
   const cancel = useSerialOtaStore((s) => s.cancel);
 
@@ -125,7 +129,8 @@ export function SerialOtaPanel() {
   const [copied, setCopied] = useState<"result" | "logs" | null>(null);
   const copyTimer = useRef<number | null>(null);
 
-  const binPath = manualPath ?? signResult?.output_path ?? form.outputPath;
+  const candidatePath = manualPath ?? signResult?.output_path ?? form.outputPath;
+  const binPath = candidatePath && candidatePath !== removedPath ? candidatePath : null;
   const percent = Math.round(progress * 100);
   const inspectedImage =
     imageInfo && binPath && imageInfo.path === binPath ? imageInfo : null;
@@ -182,6 +187,13 @@ export function SerialOtaPanel() {
       }
     };
   }, []);
+
+  // 重新签名后自动恢复：移除动作只对当时那份固件生效
+  useEffect(() => {
+    if (signResult) {
+      restoreImage();
+    }
+  }, [signResult, restoreImage]);
 
   const imageCounter = inspectedImage?.security_counter ?? null;
   const deviceCounter = deviceInfo?.security_counter ?? null;
@@ -308,6 +320,16 @@ export function SerialOtaPanel() {
                 <FolderOpen className="h-3.5 w-3.5" />
                 更换固件
               </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-8 w-8 shrink-0 text-muted-foreground hover:text-destructive"
+                title="移除固件"
+                disabled={running}
+                onClick={() => removeImage(binPath)}
+              >
+                <X className="h-4 w-4" />
+              </Button>
             </div>
 
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
@@ -423,7 +445,11 @@ export function SerialOtaPanel() {
           <Button
             className="flex-1"
             disabled={running || rollbackBlocked || versionBlocked || !binPath}
-            onClick={() => void start(binPath, versionGuard)}
+            onClick={() => {
+              if (binPath) {
+                void start(binPath, versionGuard);
+              }
+            }}
           >
             {running ? (
               <>

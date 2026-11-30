@@ -3,7 +3,6 @@ import { open } from "@tauri-apps/plugin-dialog";
 import {
   AlertTriangle,
   CheckCircle2,
-  FileUp,
   FolderOpen,
   Loader2,
   RefreshCw,
@@ -76,10 +75,38 @@ export function SignPanel() {
             className="terminal-font text-xs"
             spellCheck={false}
           />
-          <Button variant="outline" size="sm" className="h-9 shrink-0" onClick={() => void pickInput()}>
-            <FileUp className="h-3.5 w-3.5" />
-            选择
-          </Button>
+          <Tooltip label="选择固件文件">
+            <Button
+              variant="outline"
+              size="icon"
+              className="h-9 w-9 shrink-0"
+              onClick={() => void pickInput()}
+            >
+              <FolderOpen className="h-4 w-4" />
+            </Button>
+          </Tooltip>
+        </div>
+      </Field>
+
+      <Field label="签名固件">
+        <div className="flex gap-2">
+          <Input
+            value={form.outputPath}
+            onChange={(e) => setForm({ outputPath: e.target.value })}
+            placeholder="xxx_signed.bin"
+            className="terminal-font text-xs"
+            spellCheck={false}
+          />
+          <Tooltip label="选择输出位置">
+            <Button
+              variant="outline"
+              size="icon"
+              className="h-9 w-9 shrink-0"
+              onClick={() => void pickOutput()}
+            >
+              <FolderOpen className="h-4 w-4" />
+            </Button>
+          </Tooltip>
         </div>
       </Field>
 
@@ -108,33 +135,21 @@ export function SignPanel() {
             spellCheck={false}
           />
         </label>
-        <label className="flex min-w-0 flex-1 items-center gap-1.5 text-xs">
-          <span className="shrink-0 text-muted-foreground">签名后固件</span>
-          <div className="flex min-w-0 flex-1 gap-2">
-            <Input
-              value={form.outputPath}
-              onChange={(e) => setForm({ outputPath: e.target.value })}
-              placeholder="xxx_signed.bin"
-              className="terminal-font min-w-0 flex-1 text-xs"
-              spellCheck={false}
-            />
-            <Button variant="outline" size="sm" className="h-9 shrink-0" onClick={() => void pickOutput()}>
-              <FolderOpen className="h-3.5 w-3.5" />
-            </Button>
-          </div>
-        </label>
+        <Button
+          onClick={() => void sign()}
+          disabled={signing || !form.inputPath}
+          className="ml-auto h-9 shrink-0"
+        >
+          {signing ? (
+            <>
+              <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+              签名中...
+            </>
+          ) : (
+            "开始签名"
+          )}
+        </Button>
       </div>
-
-      <Button onClick={() => void sign()} disabled={signing || !form.inputPath} className="w-full">
-        {signing ? (
-          <>
-            <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
-            签名中...
-          </>
-        ) : (
-          "开始签名"
-        )}
-      </Button>
 
       {result && (
         <p className="rounded-lg border border-success/40 bg-success/10 p-2.5 text-xs text-success">

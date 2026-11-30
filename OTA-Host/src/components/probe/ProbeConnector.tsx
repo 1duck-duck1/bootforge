@@ -26,6 +26,7 @@ export function ProbeConnector({
   const connected = useOtaStore((s) => s.connected);
   const connectionInfo = useOtaStore((s) => s.connectionInfo);
   const selectedChip = useOtaStore((s) => s.selectedChip);
+  const recentChips = useOtaStore((s) => s.recentChips);
   const chipInfo = useOtaStore((s) => s.chipInfo);
   const chipInfoError = useOtaStore((s) => s.chipInfoError);
   const chipResults = useOtaStore((s) => s.chipResults);
@@ -148,6 +149,29 @@ export function ProbeConnector({
                 disabled={connecting || disabled}
               />
             </div>
+
+            {recentChips.length > 0 && chipQuery.trim().length < 2 && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                <span className="text-[10px] text-muted-foreground">最近连接</span>
+                {recentChips.map((chip) => (
+                  <button
+                    key={chip}
+                    type="button"
+                    onClick={() => {
+                      setSelectedChip(chip);
+                      setChipQuery("");
+                    }}
+                    className={cn(
+                      "terminal-font max-w-full truncate rounded border border-border bg-muted/40 px-1.5 py-0.5 text-[10px] transition-colors hover:bg-accent",
+                      chip === selectedChip && "border-primary/60 bg-primary/10 text-primary"
+                    )}
+                    title={chip}
+                  >
+                    {chip}
+                  </button>
+                ))}
+              </div>
+            )}
 
             {chipQuery.trim().length >= 2 && (
               <div className="mt-1 max-h-32 overflow-y-auto rounded-lg border border-border bg-card p-1">
