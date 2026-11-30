@@ -24,6 +24,8 @@ interface FlashStore {
   customAddress: string;
   verify: boolean;
   reset: boolean;
+  /** 是否强制要求文件为 MCUboot 签名镜像；关闭后按原始 BIN 烧录 */
+  requireMcuboot: boolean;
   flashing: boolean;
   progress: FlashProgressEvent | null;
   logs: string[];
@@ -34,7 +36,11 @@ interface FlashStore {
   inspect: () => Promise<void>;
   setAddressMode: (mode: FlashAddressMode) => void;
   setCustomAddress: (value: string) => void;
-  setOptions: (options: { verify?: boolean; reset?: boolean }) => void;
+  setOptions: (options: {
+    verify?: boolean;
+    reset?: boolean;
+    requireMcuboot?: boolean;
+  }) => void;
   resolveAddress: () => number | null;
   validateFlash: (firmwareSize?: number) => string | null;
   flash: () => Promise<void>;
@@ -51,6 +57,7 @@ export const useFlashStore = create<FlashStore>()(
       customAddress: "0x08020000",
       verify: true,
       reset: true,
+      requireMcuboot: true,
       flashing: false,
       progress: null,
       logs: [],
@@ -96,6 +103,7 @@ export const useFlashStore = create<FlashStore>()(
         set((state) => ({
           verify: options.verify ?? state.verify,
           reset: options.reset ?? state.reset,
+          requireMcuboot: options.requireMcuboot ?? state.requireMcuboot,
         })),
 
       resolveAddress: () => {
@@ -108,9 +116,13 @@ export const useFlashStore = create<FlashStore>()(
 
       /** 烧录前安全检查：地址、引导区、槽容量与芯片 Flash 范围 */
       validateFlash: (firmwareSize) => {
-        const { firmwarePath, imageInfo, addressMode } = get();
+        const { firmwarePath, imageInfo, addressMode, requireMcuboot } = get();
         if (!firmwarePath) return "请先选择固件文件";
         if (!useOtaStore.getState().connected) return "请先连接调试探针";
+
+        if (requireMcuboot && imageInfo && !imageInfo.valid) {
+          return "当前文件不是 MCUboot 镜像；请关闭“仅烧录 MCUboot 镜像”或更换固件";
+        }
 
         const address = get().resolveAddress();
         if (address === null) return "烧录地址无效，请检查自定义地址（例如 0x08020000）";
@@ -207,6 +219,7 @@ export const useFlashStore = create<FlashStore>()(
             slot_size: get().addressMode === "custom" ? undefined : partition.slotSize,
             verify,
             reset_after: reset,
+            require_mcuboot: get().requireMcuboot,
           });
 
           addLog(
@@ -232,6 +245,7 @@ export const useFlashStore = create<FlashStore>()(
         customAddress: state.customAddress,
         verify: state.verify,
         reset: state.reset,
+        requireMcuboot: state.requireMcuboot,
       }),
     }
   )

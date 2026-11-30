@@ -61,6 +61,10 @@ pub struct FlashOptions {
     /// 自定义地址（如 Bootloader）留空，按文件原样写入。
     #[serde(default)]
     pub slot_size: Option<u64>,
+    /// 是否强制要求文件为 MCUboot 签名镜像（默认开启）。
+    /// 关闭后按原始 BIN 原样写入，不裁剪、不生成 trailer。
+    #[serde(default = "default_true")]
+    pub require_mcuboot: bool,
 }
 
 fn default_true() -> bool {
@@ -123,27 +127,41 @@ fn flash_firmware_blocking(
     }
     let base = options.address;
 
-    // 槽烧录：只写镜像有效段，并在槽尾生成 trailer；
-    // 自定义地址（如 Bootloader）：按文件原样写入，不做镜像解析。
-    let (image_len, slot_size) = match options.slot_size {
-        Some(slot_size) => {
-            if data.len() < 4
-                || u32::from_le_bytes([data[0], data[1], data[2], data[3]]) != IMAGE_MAGIC
-            {
-                return Err("目标地址是镜像槽，但文件不是有效的 MCUboot 签名镜像".into());
+    // MCUboot 校验开启时：槽烧录会裁剪填充并在槽尾生成 trailer；
+    // 关闭时：无论目标地址，均按原始 BIN 原样写入。
+    let (image_len, slot_size) = if options.require_mcuboot {
+        if data.len() < 4
+            || u32::from_le_bytes([data[0], data[1], data[2], data[3]]) != IMAGE_MAGIC
+        {
+            return Err("已开启 MCUboot 校验，但文件不是有效的 MCUboot 签名镜像".into());
+        }
+        let Some(len) = image_payload_len(&data) else {
+            return Err("无法解析镜像头/TLV，签名产物可能已损坏".into());
+        };
+        match options.slot_size {
+            Some(slot_size) => {
+                if len as u64 + TRAILER_SIZE as u64 > slot_size {
+                    return Err(format!(
+                        "镜像 {} 字节超过槽容量 {} 字节（需为 trailer 预留 {} 字节）",
+                        len, slot_size, TRAILER_SIZE
+                    ));
+                }
+                (len, Some(slot_size))
             }
-            let Some(len) = image_payload_len(&data) else {
-                return Err("无法解析镜像头/TLV，签名产物可能已损坏".into());
-            };
-            if len as u64 + TRAILER_SIZE as u64 > slot_size {
+            // 自定义地址：校验通过后仍按完整文件写入，避免丢掉尾部填充/TLV。
+            None => (data.len(), None),
+        }
+    } else {
+        if let Some(slot_size) = options.slot_size {
+            if data.len() as u64 > slot_size {
                 return Err(format!(
-                    "镜像 {} 字节超过槽容量 {} 字节（需为 trailer 预留 {} 字节）",
-                    len, slot_size, TRAILER_SIZE
+                    "文件 {} 字节超过槽容量 {} 字节",
+                    data.len(),
+                    slot_size
                 ));
             }
-            (len, Some(slot_size))
         }
-        None => (data.len(), None),
+        (data.len(), None)
     };
 
     let image = &data[..image_len];
@@ -166,7 +184,12 @@ fn flash_firmware_blocking(
         "info",
         0.0,
         format!(
-            "镜像 {} 字节{}{}",
+            "{}，写入 {} 字节{}{}",
+            if options.require_mcuboot {
+                "MCUboot 校验通过"
+            } else {
+                "MCUboot 校验已关闭（原始 BIN）"
+            },
             image.len(),
             if trailer.is_some() { "，槽尾生成 trailer" } else { "" },
             if data.len() > image_len {

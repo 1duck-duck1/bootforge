@@ -60,6 +60,7 @@ export function FlashContent() {
   const customAddress = useFlashStore((s) => s.customAddress);
   const verify = useFlashStore((s) => s.verify);
   const reset = useFlashStore((s) => s.reset);
+  const requireMcuboot = useFlashStore((s) => s.requireMcuboot);
   const selectFirmware = useFlashStore((s) => s.selectFirmware);
   const clearFirmware = useFlashStore((s) => s.clearFirmware);
   const setAddressMode = useFlashStore((s) => s.setAddressMode);
@@ -334,7 +335,7 @@ export function FlashContent() {
               </p>
             )}
 
-            <div className="mt-2 flex items-center gap-4 text-[11px]">
+            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]">
               <label className="flex cursor-pointer items-center gap-1.5">
                 <input
                   type="checkbox"
@@ -355,7 +356,30 @@ export function FlashContent() {
                 />
                 烧录后复位
               </label>
+              <label className="flex cursor-pointer items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={requireMcuboot}
+                  onChange={(event) => setOptions({ requireMcuboot: event.target.checked })}
+                  disabled={flashing}
+                  className="h-3.5 w-3.5 accent-primary"
+                />
+                仅烧录 MCUboot 镜像
+              </label>
             </div>
+
+            {requireMcuboot ? (
+              imageInfo &&
+              !imageInfo.valid && (
+                <p className="mt-1.5 text-[11px] leading-snug text-destructive">
+                  当前文件不是 MCUboot 镜像，烧录会被拒绝；可关闭上方校验后按原始 BIN 写入。
+                </p>
+              )
+            ) : (
+              <p className="mt-1.5 text-[11px] leading-snug text-warning">
+                已关闭校验：按原始 BIN 写入目标地址，不生成 trailer；请确认 BIN 链接地址一致，非 MCUboot 镜像无法被 Boot 启动。
+              </p>
+            )}
           </CardContent>
         </Card>
 

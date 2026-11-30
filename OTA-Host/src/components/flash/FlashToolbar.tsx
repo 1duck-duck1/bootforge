@@ -25,6 +25,7 @@ export function FlashToolbar() {
   const inspecting = useFlashStore((s) => s.inspecting);
   const progress = useFlashStore((s) => s.progress);
   const addressMode = useFlashStore((s) => s.addressMode);
+  const requireMcuboot = useFlashStore((s) => s.requireMcuboot);
   const selectFirmware = useFlashStore((s) => s.selectFirmware);
   const inspect = useFlashStore((s) => s.inspect);
   const setAddressMode = useFlashStore((s) => s.setAddressMode);
@@ -36,7 +37,9 @@ export function FlashToolbar() {
   const firmwareFileName = firmwarePath?.split(/[\\/]/).pop();
   const validationError = validateFlash(imageInfo?.file_size);
   const canFlash = !flashing && validationError === null;
-  const flashHint = validationError ?? "一键烧录";
+  const flashHint =
+    validationError ??
+    (requireMcuboot ? "一键烧录" : "按原始 BIN 烧录（不校验 MCUboot）");
 
   return (
     <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border/70 bg-muted/30 px-2">
