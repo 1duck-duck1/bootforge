@@ -60,6 +60,22 @@ flowchart LR
     B -- "boot_go 校验后跳转" --> A
 ```
 
+## 🖼 界面预览
+
+<table>
+  <tr>
+    <td align="center" width="50%"><img src="docs/OTA.png" width="420" alt="OTA 升级"><br><sub>OTA 升级：设备信息、签名、串口 OTA 与槽位状态</sub></td>
+    <td align="center" width="50%"><img src="docs/串口监视.png" width="420" alt="串口监视"><br><sub>串口监视：实时日志、发送与数据曲线</sub></td>
+  </tr>
+  <tr>
+    <td align="center" width="50%"><img src="docs/RTT.png" width="420" alt="RTT 调试"><br><sub>RTT 调试：SEGGER RTT 日志与实时图表</sub></td>
+    <td align="center" width="50%"><img src="docs/固件烧录.png" width="420" alt="固件烧录"><br><sub>固件烧录：探针连接、擦写与校验</sub></td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2"><img src="docs/二进制查看.png" width="420" alt="二进制查看"><br><sub>二进制查看：分页浏览、十六进制搜索与补丁编辑</sub></td>
+  </tr>
+</table>
+
 ## 🚀 快速开始
 
 **环境**：Keil MDK 5（STM32F4 DFP）、Python 3 + `imgtool`、Node 18+ / pnpm、Rust stable。
