@@ -53,6 +53,18 @@
 /* USER CODE BEGIN PV */
 /* RTT 心跳计时（ms） */
 static uint32_t last_rtt_beat = 0;
+
+/* RTT 图表演示：5 Hz 输出三通道数值，便于上位机验证图表解析与渲染 */
+static uint32_t last_demo_beat = 0;
+static uint32_t demo_phase = 0;
+static uint32_t demo_rng = 0x12345678U;
+/* 32 点正弦表，幅值 ±1000（整数，避免 RTT printf 的浮点限制） */
+static const int16_t demo_sine[32] = {
+    0, 195, 383, 556, 707, 831, 924, 981,
+    1000, 981, 924, 831, 707, 556, 383, 195,
+    0, -195, -383, -556, -707, -831, -924, -981,
+    -1000, -981, -924, -831, -707, -556, -383, -195,
+};
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -205,6 +217,23 @@ int main(void)
     {
       last_rtt_beat = HAL_GetTick();
       (void)SEGGER_RTT_printf(0, "[%u ms] RTT alive\r\n", (unsigned)last_rtt_beat);
+    }
+
+    /* 演示数据：5 Hz 输出正弦/余弦/噪声三通道，供上位机 RTT 图表解析。
+     * 格式 name=value，上位机自动生成 demo_sin / demo_cos / demo_noise 曲线。 */
+    if (HAL_GetTick() - last_demo_beat >= 200U)
+    {
+      int noise;
+
+      last_demo_beat = HAL_GetTick();
+      demo_phase = (demo_phase + 1U) & 31U;
+      demo_rng = demo_rng * 1664525U + 1013904223U;
+      noise = (int)((demo_rng >> 16) % 401U) - 200;
+
+      (void)SEGGER_RTT_printf(0, "demo_sin=%d demo_cos=%d demo_noise=%d\r\n",
+                              (int)demo_sine[demo_phase],
+                              (int)demo_sine[(demo_phase + 8U) & 31U],
+                              noise);
     }
     /* USER CODE END WHILE */
 
