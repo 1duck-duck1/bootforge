@@ -14,15 +14,15 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256, Sha384, Sha512};
 use tauri::State;
 
-const IMAGE_MAGIC: u32 = 0x96f3_b83d;
+pub(crate) const IMAGE_MAGIC: u32 = 0x96f3_b83d;
 const IMAGE_HEADER_SIZE: usize = 32;
 const IMAGE_TLV_INFO_MAGIC: u16 = 0x6907;
 const IMAGE_TLV_PROT_INFO_MAGIC: u16 = 0x6908;
 const TLV_ALIGN: usize = 4;
 /// 槽尾 trailer 总长度：swap_info(8) + copy_done(8) + image_ok(8) + magic(16)
-const TRAILER_SIZE: usize = 40;
+pub(crate) const TRAILER_SIZE: usize = 40;
 /// MCUboot 镜像 trailer 魔数（BOOT_MAX_ALIGN = 8）
-const BOOT_MAGIC: [u8; 16] = [
+pub(crate) const BOOT_MAGIC: [u8; 16] = [
     0x77, 0xc2, 0x95, 0xf3, 0x60, 0xd2, 0xef, 0x7f, 0x35, 0x52, 0x50, 0x0f, 0x2c, 0xb6, 0x79, 0x80,
 ];
 

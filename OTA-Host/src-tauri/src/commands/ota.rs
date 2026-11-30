@@ -28,7 +28,7 @@ pub struct SignResult {
     pub size: u64,
 }
 
-/// 调用 Python imgtool 对固件签名（--pad 填充整槽）。
+/// 调用 Python imgtool 对固件签名（紧凑镜像，不填充整槽）。
 /// stdout/stderr 逐行通过 "ota-sign-log" 事件推给前端。
 #[tauri::command]
 pub async fn sign_firmware(options: SignOptions, app: AppHandle) -> Result<SignResult, String> {
@@ -52,8 +52,7 @@ pub async fn sign_firmware(options: SignOptions, app: AppHandle) -> Result<SignR
             cmd.arg("--security-counter").arg(counter.to_string());
         }
 
-        cmd.arg("--pad")
-            .arg(&options.input_path)
+        cmd.arg(&options.input_path)
             .arg(&options.output_path)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -72,7 +71,7 @@ pub async fn sign_firmware(options: SignOptions, app: AppHandle) -> Result<SignR
         let _ = app.emit(
             "ota-sign-log",
             format!(
-                "$ python \"{}\" sign --key \"{}\" --header-size 0x{:x} --pad-header --align {} --slot-size 0x{:x} --version {}{} --pad \"{}\" \"{}\"",
+                "$ python \"{}\" sign --key \"{}\" --header-size 0x{:x} --pad-header --align {} --slot-size 0x{:x} --version {}{} \"{}\" \"{}\"",
                 options.imgtool,
                 options.key_path,
                 options.header_size,

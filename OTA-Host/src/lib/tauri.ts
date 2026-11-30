@@ -264,6 +264,8 @@ export interface FlashOptions {
   address: number;
   verify?: boolean;
   reset_after?: boolean;
+  /** 目标为镜像槽时传槽大小：后端只写有效镜像并在槽尾生成 trailer；自定义地址留空 */
+  slot_size?: number;
 }
 
 export async function flashFirmware(options: FlashOptions): Promise<void> {

@@ -200,9 +200,11 @@ export const useFlashStore = create<FlashStore>()(
             }
           });
 
+          const { partition } = useSettingsStore.getState();
           await flashFirmware({
             bin_path: firmwarePath,
             address,
+            slot_size: get().addressMode === "custom" ? undefined : partition.slotSize,
             verify,
             reset_after: reset,
           });

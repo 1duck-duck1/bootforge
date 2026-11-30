@@ -1,24 +1,17 @@
 //! probe-rs 原生烧录（参考 OmniProbe 架构）：
-//! 复用已连接的探针会话，imgtool --pad 产物按"有效数据段"烧写——
-//! 跳过与擦除态一致的 0xFF 填充（384KB 槽只写 ~20KB 实数据），
-//! 段级预校验跳过已一致内容（重复烧录同版本近乎零耗时），
+//! 复用已连接的探针会话，只写签名镜像的有效数据段（镜像头 + 镜像体 + TLV），
+//! 槽烧录时在槽尾生成 MCUboot trailer；段级预校验跳过已一致内容，
 //! 结构化进度通过 "flash-progress" 事件推给前端。
+use crate::commands::image::{BOOT_MAGIC, IMAGE_MAGIC, TRAILER_SIZE};
+use crate::serial::ota::image_payload_len;
 use crate::state::AppState;
 use parking_lot::Mutex;
 use probe_rs::flashing::{DownloadOptions, FlashProgress, ProgressEvent, ProgressOperation};
 use probe_rs::{MemoryInterface, Session};
 use serde::{Deserialize, Serialize};
-use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
-
-/// 0xFF 填充间隙达到该值才分段（保证 trailer 安全区不与镜像段重叠）
-const MIN_GAP: usize = 16 * 1024;
-/// trailer 安全区：magic 之前必写的字节数。
-/// 覆盖 swap status / copy_done / image_ok 等 trailer 字段——
-/// 防止旧槽残留的 trailer 标志位（如 copy_done=0x01）逃过刷新干扰 swap 状态机。
-const TRAILER_MARGIN: usize = 8 * 1024;
 
 /// 进度跟踪状态（擦除 0-30%、编程 30-90%、收尾 90-100%）
 #[derive(Debug)]
@@ -64,6 +57,10 @@ pub struct FlashOptions {
     /// 烧录后复位芯片
     #[serde(default = "default_true")]
     pub reset_after: bool,
+    /// 目标为镜像槽时传入槽大小：只写有效镜像，并在槽尾生成 trailer。
+    /// 自定义地址（如 Bootloader）留空，按文件原样写入。
+    #[serde(default)]
+    pub slot_size: Option<u64>,
 }
 
 fn default_true() -> bool {
@@ -106,38 +103,6 @@ pub async fn flash_firmware(
     .map_err(|e| format!("烧录任务异常: {e}"))?
 }
 
-/// imgtool --pad 产物布局：[镜像主体][0xFF 填充][trailer(尾部 magic)]。
-/// 返回需要写入的数据段；中间 0xFF 填充与擦除态一致，跳过不写。
-/// MCUboot 只校验 [header, 镜像+TLV] 区间和槽尾 trailer，中间内容不参与。
-fn find_spans(data: &[u8]) -> Vec<Range<usize>> {
-    let len = data.len();
-    // 末尾纯 0xFF（通常没有，magic 止于文件末尾）
-    let mut end = len;
-    while end > 0 && data[end - 1] == 0xFF {
-        end -= 1;
-    }
-    if end == 0 {
-        return vec![];
-    }
-    // trailer：最后一段连续非 0xFF（magic 本体）
-    let mut magic_start = end;
-    while magic_start > 0 && data[magic_start - 1] != 0xFF {
-        magic_start -= 1;
-    }
-    // magic 前保留安全区，确保 trailer 全字段刷新
-    let span2_start = magic_start.saturating_sub(TRAILER_MARGIN);
-    // 从安全区起点向前扫 0xFF 填充，定位镜像主体终点
-    let mut image_end = span2_start;
-    while image_end > 0 && data[image_end - 1] == 0xFF {
-        image_end -= 1;
-    }
-    if image_end > 0 && span2_start > image_end && span2_start - image_end >= MIN_GAP {
-        vec![0..image_end, span2_start..len]
-    } else {
-        vec![0..len]
-    }
-}
-
 fn flash_firmware_blocking(
     session: &mut Session,
     options: FlashOptions,
@@ -158,35 +123,66 @@ fn flash_firmware_blocking(
     }
     let base = options.address;
 
-    let spans = find_spans(&data);
-    if spans.is_empty() {
-        return Err("固件内容全为 0xFF，无需烧录".into());
+    // 槽烧录：只写镜像有效段，并在槽尾生成 trailer；
+    // 自定义地址（如 Bootloader）：按文件原样写入，不做镜像解析。
+    let (image_len, slot_size) = match options.slot_size {
+        Some(slot_size) => {
+            if data.len() < 4
+                || u32::from_le_bytes([data[0], data[1], data[2], data[3]]) != IMAGE_MAGIC
+            {
+                return Err("目标地址是镜像槽，但文件不是有效的 MCUboot 签名镜像".into());
+            }
+            let Some(len) = image_payload_len(&data) else {
+                return Err("无法解析镜像头/TLV，签名产物可能已损坏".into());
+            };
+            if len as u64 + TRAILER_SIZE as u64 > slot_size {
+                return Err(format!(
+                    "镜像 {} 字节超过槽容量 {} 字节（需为 trailer 预留 {} 字节）",
+                    len, slot_size, TRAILER_SIZE
+                ));
+            }
+            (len, Some(slot_size))
+        }
+        None => (data.len(), None),
+    };
+
+    let image = &data[..image_len];
+    let trailer = slot_size.map(|size| {
+        // MCUboot trailer：swap_info/copy_done/image_ok 保持 0xFF，槽尾写 magic，
+        // 等价于 imgtool --pad 生成的"未确认槽"初始状态。
+        let mut buf = [0xFFu8; TRAILER_SIZE];
+        buf[24..40].copy_from_slice(&BOOT_MAGIC);
+        (base + size - TRAILER_SIZE as u64, buf)
+    });
+
+    let total = image.len() as u64 + if trailer.is_some() { TRAILER_SIZE as u64 } else { 0 };
+    let mut regions: Vec<(u64, &[u8])> = vec![(base, image)];
+    if let Some((addr, buf)) = trailer.as_ref() {
+        regions.push((*addr, &buf[..]));
     }
 
-    let total: u64 = spans.iter().map(|s| s.len() as u64).sum();
-    let skipped_gap = data.len() as u64 - total;
-    if skipped_gap > 0 {
-        emit_progress(
-            &app,
-            "info",
-            0.0,
-            format!(
-                "固件 {} 字节，0xFF 填充 {} 字节跳过不写，实写 {} 字节",
-                data.len(),
-                skipped_gap,
-                total
-            ),
-        );
-    }
+    emit_progress(
+        &app,
+        "info",
+        0.0,
+        format!(
+            "镜像 {} 字节{}{}",
+            image.len(),
+            if trailer.is_some() { "，槽尾生成 trailer" } else { "" },
+            if data.len() > image_len {
+                format!("（文件尾部 {} 字节填充/旧 trailer 跳过）", data.len() - image_len)
+            } else {
+                String::new()
+            }
+        ),
+    );
 
     // 预校验：逐段读回比较，已一致的段跳过（probe-rs 0.32 的 preverify 未实现，自行实现段级比较）
     let mut loader = session.target().flash_loader();
     let mut all_identical = true;
     let mut verified_bytes = 0u64;
-    for span in &spans {
-        let addr = base + span.start as u64;
-        let file_bytes = &data[span.start..span.end];
-        let mut current = vec![0u8; file_bytes.len()];
+    for (addr, bytes) in regions {
+        let mut current = vec![0u8; bytes.len()];
         {
             let mut core = session
                 .core(0)
@@ -194,19 +190,19 @@ fn flash_firmware_blocking(
             core.read(addr, &mut current)
                 .map_err(|e| format!("预校验读取失败 @0x{:08X}: {e}", addr))?;
         }
-        verified_bytes += file_bytes.len() as u64;
+        verified_bytes += bytes.len() as u64;
         emit_progress(
             &app,
             "preverify",
             0.0,
             format!("预校验 {}/{} 字节", verified_bytes, total),
         );
-        if current == file_bytes {
+        if current == bytes {
             continue;
         }
         all_identical = false;
         loader
-            .add_data(addr, file_bytes)
+            .add_data(addr, bytes)
             .map_err(|e| format!("准备烧录数据失败: {e}"))?;
     }
 

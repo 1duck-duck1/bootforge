@@ -547,7 +547,7 @@ fn le_u16(data: &[u8], offset: usize) -> Option<u16> {
 /// 计算镜像有效数据长度：镜像头 + 镜像体 + TLV 区。
 /// `imgtool --pad` 产物在其后还有 0xFF 填充和槽尾 trailer；
 /// 串口只传有效部分，trailer 由设备端 boot_set_pending() 写入。
-fn image_payload_len(image: &[u8]) -> Option<usize> {
+pub(crate) fn image_payload_len(image: &[u8]) -> Option<usize> {
     const TLV_INFO_MAGIC: u16 = 0x6907;
     const TLV_PROT_INFO_MAGIC: u16 = 0x6908;
 
