@@ -1,27 +1,22 @@
 /*
- * Bootloader-side serial OTA receiver.
+ * Bootloader 侧串口 OTA 接收器。
  *
- * This is the same 0x7E-framed protocol the application used to implement,
- * moved into the bootloader so an update works even when the application is
- * missing or broken:
+ * 沿用应用原先实现的 0x7E 帧协议，移到 bootloader 中执行，这样即使应用
+ * 缺失或损坏也能完成升级：
  *
  *   0x7E | TYPE | SEQ | LEN(2, LE) | PAYLOAD | CRC16(2, LE) | 0x7E
- *   0x7E escaped as 0x7D 0x5E, 0x7D as 0x7D 0x5D.
- *   CRC16 = CCITT-FALSE (poly 0x1021, init 0xFFFF) over TYPE..PAYLOAD.
+ *   0x7E 转义为 0x7D 0x5E，0x7D 转义为 0x7D 0x5D。
+ *   CRC16 = CCITT-FALSE（多项式 0x1021，初值 0xFFFF），覆盖 TYPE..PAYLOAD。
  *
- * COBS-style framing is not used; the host waits for an ACK after every
- * START/DATA/END frame, so the UART can be polled directly: all bytes of a
- * frame have already arrived before flash programming starts.
+ * 不使用 COBS 类成帧：主机每发完 START/DATA/END 都等待 ACK，因此 UART
+ * 可以轮询读取——开始写 flash 时一帧的所有字节都已到达。
  *
- * The image is written to the secondary slot, checked against CRC32,
- * SHA-256 and the MCUboot header magic, then marked pending. Signature
- * validation and the actual swap stay in MCUboot (boot_go).
+ * 镜像写入 secondary 槽，校验 CRC32、SHA-256 和 MCUboot 头 magic 后
+ * 标记为 pending。签名校验和真正的 swap 仍由 MCUboot（boot_go）完成。
  *
- * Protocol v3: QUERY returns a 44-byte STATUS frame with protocol/boot
- * versions, device UID, slot size, swap state and the OTP security
- * counter (anti-rollback). EXIT leaves the normal application-requested
- * OTA window so the host can verify the running image after an upgrade
- * without waiting for the idle timeout.
+ * 协议 v3：QUERY 返回 44 字节 STATUS 帧，包含协议/引导版本、设备 UID、
+ * 槽大小、swap 状态和 OTP 安全计数器（防回滚）。EXIT 用于在应用请求的
+ * 正常 OTA 窗口中提前退出，让主机升级后立即校验运行镜像，而不必等空闲超时。
  */
 #include <string.h>
 
@@ -36,13 +31,13 @@
 #include "mcuboot_config/mcuboot_logging.h"
 
 /* ---------------------------------------------------------------------- */
-/* Protocol constants (must match the host)                               */
+/* 协议常量（必须与上位机保持一致）                                       */
 /* ---------------------------------------------------------------------- */
 #define OTA_SOF                 0x7E
 #define OTA_ESC                 0x7D
 #define OTA_ESC_XOR             0x20
 
-/* Host -> device */
+/* 主机 -> 设备 */
 #define OTA_FRAME_START         0x01
 #define OTA_FRAME_DATA          0x02
 #define OTA_FRAME_END           0x03
@@ -51,18 +46,17 @@
 #define OTA_FRAME_QUERY         0x06
 #define OTA_FRAME_EXIT          0x07
 
-/* Device -> host */
+/* 设备 -> 主机 */
 #define OTA_FRAME_ACK           0x81
 #define OTA_FRAME_NACK          0x82
 #define OTA_FRAME_STATUS        0x83
 
-/* Protocol v3: STATUS additionally reports the device security counter
- * (anti-rollback). */
+/* 协议 v3：STATUS 额外上报设备安全计数器（防回滚）。 */
 #define OTA_PROTOCOL_VERSION    3U
 #define OTA_BOOT_VERSION        0x01000000UL  /* 1.0.0 (0xMMmmRRRR) */
 #define OTA_STATUS_LEN          44U
 
-/* ACK code / NACK reason */
+/* ACK 码 / NACK 原因 */
 #define OTA_ERR_NONE            0
 #define OTA_ERR_PARAM           1
 #define OTA_ERR_ERASE           2
@@ -82,20 +76,19 @@
 #define OTA_DATA_MIN            8
 /* TYPE + SEQ + LEN + PAYLOAD + CRC16 */
 #define OTA_MAX_FRAME           (5 + OTA_MAX_PAYLOAD + 2)
-/* Device frames only carry small payloads (ACK/NACK/STATUS v3 = 44 B). */
+/* 设备侧帧只携带小负载（ACK/NACK/STATUS v3 = 44 B）。 */
 #define OTA_TX_MAX_PAYLOAD      64
 
-/* MCUboot image header magic, little endian at secondary slot offset 0. */
+/* MCUboot 镜像头 magic，小端序，位于 secondary 槽偏移 0。 */
 #define OTA_IMAGE_MAGIC         0x96F3B83DU
 
-/* Drop a partial frame that stops in the middle instead of swallowing the
- * start of the next one. */
+/* 丢弃中途停止的残帧，避免把下一帧的起始字节吞掉。 */
 #define OTA_FRAME_TIMEOUT_MS    300U
-/* While a session is open, allow for the long START sector erase. */
+/* 会话打开期间，为 START 的长扇区擦除留出超时余量。 */
 #define OTA_SESSION_TIMEOUT_MS  120000U
 
 /* ---------------------------------------------------------------------- */
-/* State                                                                  */
+/* 状态                                                                   */
 /* ---------------------------------------------------------------------- */
 static uint8_t  frame_buf[OTA_MAX_FRAME];
 static uint16_t frame_len;
@@ -112,14 +105,13 @@ static uint32_t img_crc_run;
 static struct tc_sha256_state_struct img_sha;
 static const struct flash_area *img_fa;
 
-/* EXIT lets the host return from a normal (application-requested) OTA
- * session immediately instead of waiting for the idle timeout. It is not
- * honoured in recovery mode, where there is no bootable image to return to. */
+/* EXIT 让主机从正常（应用请求的）OTA 会话立即返回，而不必等待空闲超时；
+ * 恢复模式下不生效，因为那里没有可启动的镜像可以返回。 */
 static uint8_t  ota_allow_exit;
 static uint8_t  ota_exit_requested;
 
 /* ---------------------------------------------------------------------- */
-/* Helpers                                                                */
+/* 辅助函数                                                               */
 /* ---------------------------------------------------------------------- */
 static uint16_t crc16_ccitt(const uint8_t *data, uint32_t len)
 {
@@ -140,8 +132,8 @@ static uint16_t crc16_ccitt(const uint8_t *data, uint32_t len)
     return crc;
 }
 
-/* IEEE 802.3 CRC32, reflected poly 0xEDB88320. Start with 0xFFFFFFFF and
- * xor the result with 0xFFFFFFFF at the end. */
+/* IEEE 802.3 CRC32，反射多项式 0xEDB88320。初值 0xFFFFFFFF，
+ * 结束时再与 0xFFFFFFFF 异或。 */
 static uint32_t crc32_update(uint32_t crc, const uint8_t *data, uint32_t len)
 {
     uint32_t i;
@@ -172,7 +164,7 @@ static void wr_le32(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)((v >> 24) & 0xFFU);
 }
 
-/* Build, escape and transmit one frame on USART2. */
+/* 在 USART2 上组帧、转义并发送一帧。 */
 static void ota_send(uint8_t type, uint8_t seq, const uint8_t *payload,
                      uint16_t len)
 {
@@ -231,10 +223,10 @@ static void ota_nack(uint8_t seq, uint8_t reason, uint32_t expected_offset)
 }
 
 /*
- * Read the version from an MCUboot image header:
+ * 从 MCUboot 镜像头读取版本号：
  *   magic(4) load_addr(4) hdr_size(2) protect_tlv_size(2)
- *   img_size(4) flags(4) version @ offset 20 (major, minor, rev LE16, build).
- * Returns 0xMMmmRRRR, or 0 when the slot does not hold a valid image.
+ *   img_size(4) flags(4) version 位于偏移 20（major、minor、rev 小端 16 位、build）。
+ * 返回 0xMMmmRRRR；槽内没有有效镜像时返回 0。
  */
 static uint32_t slot_version(uint8_t area_id)
 {
@@ -258,11 +250,9 @@ static uint32_t slot_version(uint8_t area_id)
 
 #ifdef MCUBOOT_HW_ROLLBACK_PROT
 /*
- * Check the image's signature-protected security counter against the OTP
- * counter before accepting the transfer. MCUboot repeats this check (with
- * full signature validation) before the swap; doing it here lets the host
- * get a clear error instead of a successful upload followed by a device
- * that refuses to boot the image.
+ * 接收传输前，先比较镜像中受签名保护的安全计数器与 OTP 计数器。
+ * MCUboot 在 swap 前会用完整签名校验再做一次；这里提前检查是为了让主机
+ * 得到明确的错误，而不是上传成功、设备却拒绝启动该镜像。
  */
 static int ota_image_security_ok(const struct flash_area *fa)
 {
@@ -321,11 +311,10 @@ static void ota_session_reset(void)
 }
 
 /*
- * Erase only what the transfer needs: every sector the image touches,
- * plus the last sector of the slot. MCUboot keeps its trailer (swap
- * flags + magic) at the end of the slot; boot_set_pending() programs it
- * without erasing, and after a swap the secondary slot still carries the
- * previous image's trailer, so that sector must always be erased.
+ * 只擦除传输真正需要的区域：镜像覆盖到的所有扇区，加上槽的最后一个扇区。
+ * MCUboot 的 trailer（swap 标志 + magic）位于槽尾；boot_set_pending()
+ * 只编程、不擦除它，而 swap 之后 secondary 槽还残留上一个镜像的 trailer，
+ * 所以这个扇区必须每次擦除。
  */
 static int ota_erase_image(const struct flash_area *fa, uint32_t total)
 {
@@ -351,7 +340,7 @@ static int ota_erase_image(const struct flash_area *fa, uint32_t total)
         return -1;
     }
 
-    /* The trailer sector is separate unless the image reaches into it. */
+    /* 镜像未覆盖到槽尾时，trailer 扇区是独立的一块。 */
     if (sectors[cnt - 1U].fs_off >= total) {
         if (flash_area_erase(fa, sectors[cnt - 1U].fs_off,
                              sectors[cnt - 1U].fs_size) != 0) {
@@ -363,7 +352,7 @@ static int ota_erase_image(const struct flash_area *fa, uint32_t total)
 }
 
 /* ---------------------------------------------------------------------- */
-/* Frame handlers                                                         */
+/* 帧处理                                                                 */
 /* ---------------------------------------------------------------------- */
 static void ota_handle_start(uint8_t seq, const uint8_t *p, uint16_t len)
 {
@@ -396,10 +385,9 @@ static void ota_handle_start(uint8_t seq, const uint8_t *p, uint16_t len)
         return;
     }
 
-    /* Erase only the sectors this image occupies plus the slot's last
-     * sector, where MCUboot keeps its trailer (programmed, not erased, by
-     * boot_set_pending()). A full-slot image still erases all three 128 KB
-     * sectors; the host's 30 s START timeout covers the worst case. */
+    /* 只擦除本镜像占用的扇区，加上槽尾扇区——MCUboot 的 trailer 就在那里
+     * （boot_set_pending() 只编程、不擦除）。整槽镜像仍会擦满三个 128 KB
+     * 扇区，最坏情况由主机 30 s 的 START 超时兜底。 */
     MCUBOOT_LOG_INF("OTA START size=%u", (unsigned)total);
     if (ota_erase_image(img_fa, total) != 0) {
         ota_nack(seq, OTA_ERR_ERASE, 0);
@@ -450,7 +438,7 @@ static void ota_handle_data(uint8_t seq, const uint8_t *p, uint16_t len)
         img_next += data_len;
         ota_ack(seq, OTA_ERR_NONE, img_next);
     } else if (offset < img_next && data_len <= img_next - offset) {
-        /* Retransmission of data already written: re-ACK, do not rewrite. */
+        /* 已写入数据的重传：只重新 ACK，不重复写。 */
         ota_ack(seq, OTA_ERR_NONE, img_next);
     } else {
         ota_nack(seq, OTA_ERR_OFFSET, img_next);
@@ -542,13 +530,13 @@ static void ota_handle_abort(uint8_t seq)
 }
 
 /*
- * STATUS v3 layout (44 bytes, little endian):
- *   [0]  protocol version        [1]  OTA state
- *   [2]  active slot (0=primary) [3]  boot_swap_type()
- *   [4]  session offset          [8]  session total
- *   [12] primary version         [16] secondary version
- *   [20] slot size               [24] device UID (3 x u32)
- *   [36] bootloader version      [40] device security counter (OTP)
+ * STATUS v3 布局（44 字节，小端）：
+ *   [0]  协议版本                 [1]  OTA 状态
+ *   [2]  活动槽（0=primary）      [3]  boot_swap_type()
+ *   [4]  会话偏移                 [8]  会话总长
+ *   [12] primary 版本             [16] secondary 版本
+ *   [20] 槽大小                   [24] 设备 UID（3 x u32）
+ *   [36] bootloader 版本          [40] 设备安全计数器（OTP）
  */
 static void ota_handle_query(uint8_t seq)
 {
@@ -577,7 +565,7 @@ static void ota_handle_query(uint8_t seq)
 
     p[0] = (uint8_t)OTA_PROTOCOL_VERSION;
     p[1] = ota_state;
-    /* This port always executes the application from the primary slot. */
+    /* 本移植始终从 primary 槽执行应用。 */
     p[2] = (primary_ver != 0U) ? 0U : 0xFFU;
     p[3] = (uint8_t)swap_type;
     wr_le32(&p[4], img_next);
@@ -595,9 +583,8 @@ static void ota_handle_query(uint8_t seq)
 }
 
 /*
- * EXIT: ACK and leave the normal OTA window so the caller can boot the
- * application immediately. Only valid while idle in application-requested
- * mode; recovery mode keeps serving forever.
+ * EXIT：回 ACK 并离开正常 OTA 窗口，让调用方立即启动应用。仅在
+ * 应用请求模式的空闲状态下有效；恢复模式会一直保持服务。
  */
 static void ota_handle_exit(uint8_t seq, uint16_t len)
 {
@@ -636,7 +623,7 @@ static void ota_handle_frame(void)
                         ((uint16_t)frame_buf[frame_len - 1] << 8));
     crc_calc = crc16_ccitt(frame_buf, (uint32_t)(frame_len - 2));
     if (crc_rx != crc_calc) {
-        /* The host retries after its ACK timeout. */
+        /* 主机在 ACK 超时后会重试。 */
         return;
     }
 
@@ -672,7 +659,7 @@ static void ota_handle_frame(void)
 }
 
 /* ---------------------------------------------------------------------- */
-/* Byte-level receiver                                                    */
+/* 字节级接收                                                             */
 /* ---------------------------------------------------------------------- */
 static void ota_feed_byte(uint8_t b)
 {
@@ -683,7 +670,7 @@ static void ota_feed_byte(uint8_t b)
             frame_overflow = 0;
             frame_len = 0;
         }
-        return; /* plain text bytes are ignored by the bootloader */
+        return; /* 非帧内的普通文本字节直接忽略 */
     }
 
     if (escaped) {
@@ -693,8 +680,8 @@ static void ota_feed_byte(uint8_t b)
         escaped = 1;
         return;
     } else if (b == OTA_SOF) {
-        /* SOF is either the end of this frame or the start of the next one.
-         * Only deliver complete candidates; otherwise restart at this SOF. */
+        /* SOF 既可能是本帧结束，也可能是下一帧开始。
+         * 只提交完整的候选帧，否则从这个 SOF 重新开始。 */
         if (frame_len >= 6) {
             ota_handle_frame();
         }
@@ -711,7 +698,7 @@ static void ota_feed_byte(uint8_t b)
     }
 }
 
-/* Poll one byte from USART2 without interrupts (single-threaded bootloader). */
+/* 无中断地从 USART2 轮询一个字节（bootloader 为单线程）。 */
 static int uart_get_byte(uint8_t *b)
 {
     uint32_t sr = USART2->SR;
@@ -721,14 +708,14 @@ static int uart_get_byte(uint8_t *b)
         return 1;
     }
     if ((sr & USART_SR_ORE) != 0U) {
-        /* Reading SR followed by DR clears the overrun flag. */
+        /* 先读 SR 再读 DR 可清除溢出标志。 */
         (void)USART2->DR;
     }
     return 0;
 }
 
 /* ---------------------------------------------------------------------- */
-/* Public API                                                             */
+/* 公开接口                                                               */
 /* ---------------------------------------------------------------------- */
 int boot_ota_requested(void)
 {
