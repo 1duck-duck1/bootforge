@@ -3,7 +3,7 @@ import {
   useMemo,
   useRef,
   useState,
-  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
 } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
 import { Download, Eraser, LineChart, Pause, Play, Zap } from "lucide-react";
@@ -32,6 +32,9 @@ const WINDOW_OPTIONS = [
 
 const PADDING = { left: 58, right: 16, top: 14, bottom: 26 };
 const MAX_RENDER_POINTS = 700;
+/** 手动缩放时允许的时间窗范围 */
+const MIN_WINDOW_MS = 1000;
+const MAX_WINDOW_MS = 6 * 60 * 60 * 1000;
 
 function downsample(points: SeriesPoint[], limit = MAX_RENDER_POINTS): SeriesPoint[] {
   if (points.length <= limit) return points;
@@ -59,12 +62,15 @@ export function TelemetryChartPanel({
   title,
   source,
   exportPrefix,
+  live,
 }: {
   store: TelemetryChartStore;
   title: string;
   /** 数据来源名称，用于提示文案：RTT / 串口 */
   source: string;
   exportPrefix: string;
+  /** 数据源是否运行中：停止后冻结时间窗，曲线不再左移 */
+  live: boolean;
 }) {
   const series = store((s) => s.series);
   const paused = store((s) => s.paused);
@@ -81,6 +87,16 @@ export function TelemetryChartPanel({
   const [size, setSize] = useState({ width: 800, height: 320 });
   const [now, setNow] = useState(() => Date.now());
   const [hover, setHover] = useState<{ x: number; time: number } | null>(null);
+  /** 手动视图（滚轮缩放 / 拖拽平移）：null 表示跟随实时窗口 */
+  const [view, setView] = useState<{ span: number; end: number } | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const dragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    span: number;
+    end: number;
+    width: number;
+  } | null>(null);
 
   useEffect(() => {
     const element = chartRef.current;
@@ -97,10 +113,19 @@ export function TelemetryChartPanel({
   }, []);
 
   useEffect(() => {
-    if (windowSec === 0) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    if (windowSec === 0 || !live || view !== null) return;
+    setNow(Date.now());
+    // 50 ms 刷新一次时间窗：1 Hz 整秒跳动会让曲线看起来一卡一卡
+    const timer = window.setInterval(() => setNow(Date.now()), 50);
     return () => window.clearInterval(timer);
-  }, [windowSec]);
+  }, [windowSec, live, view]);
+
+  // 重新开始采集时回到实时跟随，避免停留在上次手动缩放的位置
+  const prevLiveRef = useRef(live);
+  useEffect(() => {
+    if (live && !prevLiveRef.current) setView(null);
+    prevLiveRef.current = live;
+  }, [live]);
 
   useEffect(() => {
     if (!hover) return;
@@ -110,7 +135,20 @@ export function TelemetryChartPanel({
 
   const visibleSeries = useMemo(() => series.filter((item) => item.visible), [series]);
 
+  // 最后一个样本时间：数据源停止后用它固定时间窗右端
+  const lastSampleTime = useMemo(() => {
+    let latest = 0;
+    for (const item of series) {
+      const points = item.points;
+      if (points.length === 0) continue;
+      const t = points[points.length - 1].t;
+      if (t > latest) latest = t;
+    }
+    return latest;
+  }, [series]);
+
   const range = useMemo(() => {
+    if (view) return { t0: view.end - view.span, t1: view.end };
     if (windowSec === 0) {
       let first = Number.POSITIVE_INFINITY;
       let last = Number.NEGATIVE_INFINITY;
@@ -124,8 +162,9 @@ export function TelemetryChartPanel({
       }
       return last - first < 1000 ? { t0: first, t1: first + 1000 } : { t0: first, t1: last };
     }
-    return { t0: now - windowSec * 1000, t1: now };
-  }, [visibleSeries, windowSec, now]);
+    const t1 = live || lastSampleTime === 0 ? now : lastSampleTime;
+    return { t0: t1 - windowSec * 1000, t1 };
+  }, [view, visibleSeries, windowSec, now, live, lastSampleTime]);
 
   const clipped = useMemo(
     () =>
@@ -159,6 +198,37 @@ export function TelemetryChartPanel({
   const plotWidth = Math.max(10, size.width - PADDING.left - PADDING.right);
   const plotHeight = Math.max(10, size.height - PADDING.top - PADDING.bottom);
 
+  // 滚轮监听只绑定一次，通过 ref 读取最新视图参数
+  const wheelRef = useRef({ t0: 0, t1: 1, plotWidth: 1 });
+  wheelRef.current = { t0: range.t0, t1: range.t1, plotWidth };
+
+  useEffect(() => {
+    const element = chartRef.current;
+    if (!element) return;
+    const onWheel = (event: WheelEvent) => {
+      // 悬浮按钮上滚轮不触发缩放
+      if (event.target instanceof Element && event.target.closest("button")) return;
+      const current = wheelRef.current;
+      const x = event.clientX - element.getBoundingClientRect().left;
+      // 只在绘图区内缩放；React 的 onWheel 默认 passive，需原生监听才能阻止页面滚动
+      if (x < PADDING.left || x > PADDING.left + current.plotWidth) return;
+      if (event.deltaY === 0) return;
+      event.preventDefault();
+
+      const span = current.t1 - current.t0;
+      const ratio = (x - PADDING.left) / current.plotWidth;
+      const focusTime = current.t0 + ratio * span;
+      const nextSpan = Math.min(
+        MAX_WINDOW_MS,
+        Math.max(MIN_WINDOW_MS, span * (event.deltaY > 0 ? 1.25 : 0.8))
+      );
+      // 以光标时刻为锚点缩放
+      setView({ span: nextSpan, end: focusTime + (1 - ratio) * nextSpan });
+    };
+    element.addEventListener("wheel", onWheel, { passive: false });
+    return () => element.removeEventListener("wheel", onWheel);
+  }, []);
+
   const xOf = (time: number) =>
     PADDING.left + ((time - range.t0) / Math.max(1, range.t1 - range.t0)) * plotWidth;
   const yOf = (value: number) =>
@@ -185,15 +255,54 @@ export function TelemetryChartPanel({
     [range, size.width]
   );
 
-  const handleMove = (event: ReactMouseEvent<SVGSVGElement>) => {
+  const resetView = () => {
+    setView(null);
+    setNow(Date.now());
+  };
+
+  const handlePointerDown = (event: ReactPointerEvent<SVGSVGElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();
     const x = event.clientX - rect.left;
+    if (x < PADDING.left || x > PADDING.left + plotWidth) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    dragRef.current = {
+      pointerId: event.pointerId,
+      startX: x,
+      span: range.t1 - range.t0,
+      end: range.t1,
+      width: plotWidth,
+    };
+    setDragging(true);
+  };
+
+  const handlePointerMove = (event: ReactPointerEvent<SVGSVGElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+
+    const drag = dragRef.current;
+    if (drag && drag.pointerId === event.pointerId) {
+      // 向右拖动 → 查看更早的数据（曲线跟随手指右移）
+      const shift = ((x - drag.startX) / Math.max(1, drag.width)) * drag.span;
+      setView({ span: drag.span, end: drag.end - shift });
+      setHover(null);
+      return;
+    }
+
     if (x < PADDING.left || x > PADDING.left + plotWidth) {
       setHover(null);
       return;
     }
     const ratio = (x - PADDING.left) / plotWidth;
     setHover({ x, time: range.t0 + ratio * (range.t1 - range.t0) });
+  };
+
+  const handlePointerUp = (event: ReactPointerEvent<SVGSVGElement>) => {
+    if (dragRef.current?.pointerId !== event.pointerId) return;
+    dragRef.current = null;
+    setDragging(false);
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
   };
 
   const handleExport = async () => {
@@ -261,14 +370,20 @@ export function TelemetryChartPanel({
             {parsedLines} 数据行 · {series.length} 通道
             {paused && <span className="ml-2 text-yellow-600 dark:text-yellow-500">已暂停采样</span>}
           </span>
+          <span className="hidden text-[10.5px] text-muted-foreground/70 md:inline">
+            滚轮缩放 · 拖拽平移 · 双击复位
+          </span>
         </span>
 
         <div className="ml-auto flex flex-wrap items-center gap-1">
           <Select
             value={String(windowSec)}
-            onChange={(event) => setWindowSec(Number(event.target.value))}
+            onChange={(event) => {
+              setWindowSec(Number(event.target.value));
+              setView(null);
+            }}
             className="h-7 w-28 text-[11px]"
-            title="图表时间窗口"
+            title="图表时间窗口（滚轮缩放 / 拖拽平移 / 双击复位）"
           >
             {WINDOW_OPTIONS.map((option) => (
               <option key={option.value} value={option.value}>
@@ -319,13 +434,30 @@ export function TelemetryChartPanel({
       </div>
 
       <div ref={chartRef} className="relative min-h-[220px] flex-1">
+        {view && (
+          <Button
+            variant="outline"
+            size="sm"
+            className="absolute right-3 top-2 z-10 h-6 px-2 text-[10px]"
+            onClick={resetView}
+          >
+            {live ? "回到实时" : "重置视图"}
+          </Button>
+        )}
         {yDomain && clipped.length > 0 ? (
           <svg
             width={size.width}
             height={size.height}
-            onMouseMove={handleMove}
-            onMouseLeave={() => setHover(null)}
-            className="block"
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
+            onPointerLeave={() => setHover(null)}
+            onDoubleClick={resetView}
+            className={cn(
+              "block touch-none select-none",
+              dragging ? "cursor-grabbing" : "cursor-grab"
+            )}
           >
             <rect
               x={PADDING.left}
