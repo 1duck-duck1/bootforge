@@ -39,6 +39,8 @@ pub fn run() {
             commands::probe::get_connection_status,
             // probe-rs 烧录命令
             commands::flash::flash_firmware,
+            // J-Link / 探针内存读取
+            commands::jlink::read_memory,
             // RTT 命令
             commands::rtt::start_rtt,
             commands::rtt::stop_rtt,

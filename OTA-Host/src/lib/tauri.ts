@@ -266,10 +266,33 @@ export interface FlashOptions {
   reset_after?: boolean;
   /** 目标为镜像槽时传槽大小：后端只写有效镜像并在槽尾生成 trailer；自定义地址留空 */
   slot_size?: number;
+  /** 是否强制要求文件为 MCUboot 签名镜像（默认 true） */
+  require_mcuboot?: boolean;
 }
 
 export async function flashFirmware(options: FlashOptions): Promise<void> {
   return await invoke("flash_firmware", { options });
+}
+
+// ===== J-Link / 探针内存读取 =====
+export interface MemoryReadOptions {
+  address: number;
+  length: number;
+  /** 为空时只读取并返回预览/哈希，不落盘 */
+  output_path?: string | null;
+}
+
+export interface MemoryReadResult {
+  address: number;
+  length: number;
+  output_path: string | null;
+  sha256: string;
+  preview_hex: string;
+  elapsed_ms: number;
+}
+
+export async function readMemory(options: MemoryReadOptions): Promise<MemoryReadResult> {
+  return await invoke<MemoryReadResult>("read_memory", { options });
 }
 
 // ===== RTT 命令 =====

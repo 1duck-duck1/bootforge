@@ -30,7 +30,7 @@ function App() {
     document.documentElement.classList.toggle("dark", theme === "dark");
   }, [theme]);
 
-  // 全局快捷键：Ctrl+1..4 按注册顺序切换工作台
+  // 全局快捷键：Ctrl+1..N 按注册顺序切换工作台
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const isInInput = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
