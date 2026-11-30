@@ -1,3 +1,4 @@
+pub mod binary;
 pub mod flash;
 pub mod fs;
 pub mod image;

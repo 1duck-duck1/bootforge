@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
-export type AppMode = "serial" | "ota" | "rtt" | "flash";
+export type AppMode = "serial" | "ota" | "rtt" | "flash" | "binary";
 export type ThemeMode = "dark" | "light";
 
 interface AppStore {

@@ -2,7 +2,7 @@
 // 里面的 lazy() 只是表项的值，对它做 fast refresh 没有意义。
 /* eslint-disable react-refresh/only-export-components */
 import { lazy, type ComponentType } from "react";
-import { Plug2, Radio, Rocket, Zap, type LucideIcon } from "lucide-react";
+import { Binary, Plug2, Radio, Rocket, Zap, type LucideIcon } from "lucide-react";
 import type { AppMode } from "@/stores/appStore";
 
 // 工作台按需加载：图标同步渲染（模式轨道要立即显示），工作区本体延迟到切换时拉取
@@ -10,6 +10,9 @@ const SerialMode = lazy(() => import("./SerialMode").then((m) => ({ default: m.S
 const OtaMode = lazy(() => import("./OtaMode").then((m) => ({ default: m.OtaMode })));
 const RttMode = lazy(() => import("./RttMode").then((m) => ({ default: m.RttMode })));
 const FlashMode = lazy(() => import("./FlashMode").then((m) => ({ default: m.FlashMode })));
+const BinaryMode = lazy(() =>
+  import("@/components/binary/BinaryMode").then((m) => ({ default: m.BinaryMode }))
+);
 
 export interface WorkspaceUi {
   id: AppMode;
@@ -42,6 +45,12 @@ export const WORKSPACE_REGISTRY: WorkspaceUi[] = [
     label: "固件烧录",
     navigationIcon: Zap,
     view: FlashMode,
+  },
+  {
+    id: "binary",
+    label: "二进制查看",
+    navigationIcon: Binary,
+    view: BinaryMode,
   },
 ];
 

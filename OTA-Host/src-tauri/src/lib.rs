@@ -47,6 +47,11 @@ pub fn run() {
             commands::image::inspect_image,
             commands::image::read_slot_status,
             commands::fs::save_text_file,
+            // 二进制工作台
+            commands::binary::open_binary,
+            commands::binary::read_binary_range,
+            commands::binary::save_binary,
+            commands::binary::search_binary,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

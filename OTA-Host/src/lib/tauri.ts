@@ -380,3 +380,49 @@ export async function serialOtaAbort(): Promise<void> {
 export async function serialOtaDeviceInfo(): Promise<SerialOtaDeviceStatus> {
   return await invoke<SerialOtaDeviceStatus>("serial_ota_device_info");
 }
+
+// ===== 二进制工作台 =====
+export interface BinaryInfo {
+  path: string;
+  size: number;
+  sha256: string;
+  crc32: number;
+  /** 文件末尾检测到 MCUboot trailer magic 时的 trailer 起始偏移 */
+  trailer_offset: Option<number>;
+}
+
+/** 覆盖补丁：data 为 base64 编码的替换字节 */
+export interface BytePatch {
+  offset: number;
+  data: string;
+}
+
+export async function openBinaryFile(path: string): Promise<BinaryInfo> {
+  return await invoke<BinaryInfo>("open_binary", { path });
+}
+
+export async function readBinaryRange(
+  path: string,
+  offset: number,
+  len: number
+): Promise<string> {
+  return await invoke<string>("read_binary_range", { path, offset, len });
+}
+
+export async function saveBinaryFile(
+  path: string,
+  patches: BytePatch[],
+  output: string,
+  createBackup: boolean
+): Promise<void> {
+  return await invoke("save_binary", { path, patches, output, createBackup });
+}
+
+export async function searchBinaryFile(
+  path: string,
+  patternHex: string,
+  from: number,
+  limit: number
+): Promise<number[]> {
+  return await invoke<number[]>("search_binary", { path, patternHex, from, limit });
+}

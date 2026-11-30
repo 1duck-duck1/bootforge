@@ -6,6 +6,7 @@ import { SerialSidebar } from "@/components/serial/SerialSidebar";
 import { RttStartPanel } from "@/components/rtt/RttStartPanel";
 import { ProbeConnector } from "@/components/probe/ProbeConnector";
 import { WORKSPACE_BY_MODE, WORKSPACE_REGISTRY } from "@/components/modes";
+import { BinaryInspector } from "@/components/binary/BinaryInspector";
 import { useAppStore } from "@/stores/appStore";
 import { useFlashStore } from "@/stores/flashStore";
 import { useLogStore } from "@/stores/logStore";
@@ -124,6 +125,8 @@ function App() {
                     <SerialSidebar />
                   ) : mode === "rtt" ? (
                     <RttStartPanel />
+                  ) : mode === "binary" ? (
+                    <BinaryInspector />
                   ) : (
                     <div className="h-full overflow-y-auto p-3">
                       <ProbeConnector disabled={flashing} />
