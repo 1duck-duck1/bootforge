@@ -20,8 +20,9 @@
 ## ✨ 特性
 
 - **掉电安全 A/B 升级**：MCUboot swap-scratch，test → 确认 → 自动回滚
-- **签名与防降级**：ECDSA P-256 + SHA-256 验签，`--security-counter` 配合 OTP 单调计数
-- **应用自确认**：自检通过并等待 settle 窗口后调用 `boot_set_confirmed`
+- **签名与防回滚**：ECDSA P-256 + SHA-256 验签；镜像安全计数器 + OTP 单调计数，确认后才前移
+- **版本防降级（可开关）**：上位机在擦除前比较镜像与设备主槽版本，可按需关闭
+- **应用自确认**：自检通过并稳定运行 5 秒后调用 `boot_set_confirmed`
 - **永不砖**：无可用镜像时进入永久串口恢复模式
 - **一体化上位机**：串口升级、imgtool 签名、RTT 查看、探针烧写同一界面完成
 - **布局自保护**：bootloader 区不进入 flash map，MCUboot 任何路径都擦不到自身
@@ -81,7 +82,7 @@ python -m imgtool sign \
   --key root-ec-p256.pem \
   --header-size 0x200 --pad-header --align 8 \
   --slot-size 0x60000 --version 1.0.1 \
-  --security-counter 1 --pad \
+  --security-counter 1 \
   Keil_App.bin Keil_App_signed.bin
 ```
 
@@ -94,7 +95,7 @@ pnpm tauri dev      # 开发调试
 pnpm tauri build    # 打包安装程序
 ```
 
-升级流程：上位机发送 `OTA\n` → 应用写 RTC 备份寄存器并复位 → bootloader 打开 30 s 串口 OTA 窗口 → 传输完成后 `APPLY` 标记 pending 并复位 → `boot_go` 验签、交换、跳转 → 应用自检通过后确认；失败则下次启动自动回滚。
+升级流程：上位机发送 `OTA\n` → 应用写 RTC 备份寄存器并复位 → bootloader 打开 30 s 串口 OTA 窗口 → 传输完成后 `APPLY` 标记 pending 并复位 → `boot_go` 验签、交换、跳转 → 应用自检通过并稳定运行 5 秒后确认；失败则下次启动自动回滚。上位机在 APPLY 后等待约 15 秒再回连校验运行版本。
 
 ## 🗺️ Flash 分区
 
@@ -125,14 +126,16 @@ pnpm tauri build    # 打包安装程序
 ## 🔐 密钥与安全
 
 - 公钥在 [`keys.c`](Keil_OTA_Boot/MCUBoot/port/keys.c)，替换后需重新烧写 bootloader，旧签名镜像将失效
-- 防回滚依赖 `--security-counter`，计数器只在镜像确认后前移，失败仍可回退
+- 防回滚依赖镜像安全计数器（`--security-counter`）与设备 OTP 单调计数，计数器只在镜像确认后前移，失败仍可回退
+- 串口 OTA 的 END 阶段会提前比较安全计数，低于设备值直接 NACK，避免“写入成功但 Boot 拒绝启动”
+- 版本防降级是上位机策略层检查，可开关；安全边界仍是 OTP 计数器
 - 生产环境建议对 bootloader 区启用 WRP/RDP，并评估镜像加密与 FIH
 
 ## ⚠️ 已知限制
 
 - 单镜像（`MCUBOOT_IMAGE_NUMBER=1`），scratch swap 需额外 128 KB
-- 未启用镜像加密、FIH 与 boot 阶段看门狗（擦除时 CPU 停顿，超时需大于约 4 s）
-- 串口 OTA 固定 115200 8N1，签名默认 `--pad` 整槽，传输时间偏长
+- 未启用镜像加密与 FIH；boot 阶段看门狗仍为空实现（擦除时 CPU 停顿，超时需大于约 4 s）
+- 生产环境尚未启用 WRP/RDP，需在量产配置中打开
 
 ## 📄 License
 
