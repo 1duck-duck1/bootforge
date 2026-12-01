@@ -229,7 +229,11 @@ fn open_selected_probe(info: &ProbeInfo) -> Result<probe_rs::probe::Probe, Strin
                     .serial_number
                     .as_deref()
                     .and_then(|s| s.parse::<u32>().ok())
-                    .zip(info.serial_number.as_deref().and_then(|s| s.parse::<u32>().ok()))
+                    .zip(
+                        info.serial_number
+                            .as_deref()
+                            .and_then(|s| s.parse::<u32>().ok()),
+                    )
                     .is_some_and(|(a, b)| a == b))
     });
     raw.ok_or_else(|| "探针已断开，请重新插入后重试。".to_string())
@@ -251,9 +255,9 @@ fn open_selected_probe(info: &ProbeInfo) -> Result<probe_rs::probe::Probe, Strin
 /// 打开探针并 attach 到所选芯片。同步阻塞，由命令层放阻塞线程执行。
 fn open_session(options: &ConnectOptions) -> Result<(Session, ConnectionInfo), String> {
     let probes = enumerate_probes();
-    let mut matches = probes
-        .iter()
-        .filter(|p| p.probe_id == options.probe_identifier || p.identifier == options.probe_identifier);
+    let mut matches = probes.iter().filter(|p| {
+        p.probe_id == options.probe_identifier || p.identifier == options.probe_identifier
+    });
     let probe_info = matches
         .next()
         .ok_or_else(|| "未找到指定的探针，请刷新列表".to_string())?;
@@ -422,7 +426,10 @@ mod tests {
             .get_target_by_name(TARGET_NAME)
             .unwrap_or_else(|e| panic!("内置注册表缺少 {TARGET_NAME}: {e}"));
         assert!(
-            target.flash_algorithms.iter().any(|a| a.name.to_lowercase().contains("stm32f4")),
+            target
+                .flash_algorithms
+                .iter()
+                .any(|a| a.name.to_lowercase().contains("stm32f4")),
             "缺少 STM32F4 系列烧录算法"
         );
     }

@@ -4,7 +4,9 @@ use parking_lot::Mutex;
 use std::ffi::{c_char, c_int};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
-use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY};
+use winreg::enums::{
+    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY,
+};
 use winreg::RegKey;
 
 // SEGGER 的常用 API 使用进程级状态。一个租约覆盖从枚举或 Open 到 Close 的整个操作，
@@ -157,7 +159,9 @@ fn candidates() -> Vec<PathBuf> {
     for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
         let root = RegKey::predef(hive);
         for view in [KEY_WOW64_64KEY, KEY_WOW64_32KEY] {
-            if let Ok(key) = root.open_subkey_with_flags("SOFTWARE\\SEGGER\\J-Link", KEY_READ | view) {
+            if let Ok(key) =
+                root.open_subkey_with_flags("SOFTWARE\\SEGGER\\J-Link", KEY_READ | view)
+            {
                 for name in ["InstallPath", "InstallDir", "Path"] {
                     if let Ok(path) = key.get_value::<String, _>(name) {
                         add_directory_or_file(&mut result, PathBuf::from(path));
@@ -169,7 +173,9 @@ fn candidates() -> Vec<PathBuf> {
                 KEY_READ | view,
             ) {
                 for name in key.enum_keys().flatten() {
-                    let Ok(item) = key.open_subkey(name) else { continue };
+                    let Ok(item) = key.open_subkey(name) else {
+                        continue;
+                    };
                     let display: String = item.get_value("DisplayName").unwrap_or_default();
                     if display.contains("J-Link") || display.contains("JLink") {
                         if let Ok(path) = item.get_value::<String, _>("InstallLocation") {

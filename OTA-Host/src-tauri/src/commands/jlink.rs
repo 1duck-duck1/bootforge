@@ -1,12 +1,12 @@
 //! J-Link / 探针内存读取：
-//! 通过已连接的 probe-rs 会话读取 Flash / RAM 任意区间，可仅预览或落盘为 .bin，
-//! 返回 SHA-256、耗时与首 4 KB 预览。读取期间持有会话锁，避免与烧录/RTT 并发。
+//! 通过已连接的 probe-rs 会话读取 Flash / RAM 任意区间并落盘为 .bin，
+//! 返回 SHA-256、耗时与文件路径；未指定输出路径时写到临时文件，供
+//! 上位机按二进制查看的方式分页显示。读取期间持有会话锁，避免与烧录/RTT 并发。
 use crate::state::AppState;
 use parking_lot::Mutex;
 use probe_rs::{MemoryInterface, Session};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Instant;
 use tauri::{AppHandle, Emitter, State};
@@ -14,13 +14,12 @@ use tauri::{AppHandle, Emitter, State};
 /// 单次读取上限，避免一次分配过大内存。
 const MAX_READ_LEN: u64 = 16 * 1024 * 1024;
 const READ_CHUNK: usize = 64 * 1024;
-const PREVIEW_LEN: usize = 4 * 1024;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct MemoryReadOptions {
     pub address: u64,
     pub length: u64,
-    /// 为空时只读取并返回预览/哈希，不落盘。
+    /// 为空时写入系统临时文件，仅用于上位机十六进制查看。
     #[serde(default)]
     pub output_path: Option<String>,
 }
@@ -29,9 +28,9 @@ pub struct MemoryReadOptions {
 pub struct MemoryReadResult {
     pub address: u64,
     pub length: u64,
+    /// 实际落盘路径：用户选择的保存路径，或读取用的临时文件。
     pub output_path: Option<String>,
     pub sha256: String,
-    pub preview_hex: String,
     pub elapsed_ms: u64,
 }
 
@@ -105,26 +104,29 @@ fn read_memory_blocking(
         );
     }
 
-    if let Some(path) = options.output_path.as_deref() {
-        std::fs::write(path, &data).map_err(|e| format!("写入文件失败 {path}: {e}"))?;
-    }
+    let output_path = match options.output_path.as_deref() {
+        Some(path) => {
+            std::fs::write(path, &data).map_err(|e| format!("写入文件失败 {path}: {e}"))?;
+            path.to_string()
+        }
+        None => {
+            // 固定临时文件名：上位机读取期间旧视图已卸载，重新读取会覆盖。
+            let path = std::env::temp_dir().join("ota-host-jlink-read.bin");
+            std::fs::write(&path, &data)
+                .map_err(|e| format!("写入临时文件失败 {}: {e}", path.display()))?;
+            path.to_string_lossy().into_owned()
+        }
+    };
 
     let mut hasher = Sha256::new();
     hasher.update(&data);
     let sha256 = format!("{:x}", hasher.finalize());
 
-    let preview = &data[..data.len().min(PREVIEW_LEN)];
-    let mut preview_hex = String::with_capacity(preview.len() * 2);
-    for &byte in preview {
-        let _ = write!(preview_hex, "{byte:02X}");
-    }
-
     Ok(MemoryReadResult {
         address: options.address,
         length: options.length,
-        output_path: options.output_path,
+        output_path: Some(output_path),
         sha256,
-        preview_hex,
         elapsed_ms: started.elapsed().as_millis() as u64,
     })
 }

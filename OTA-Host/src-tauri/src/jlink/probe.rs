@@ -2,8 +2,8 @@
 //! 芯片描述、复位序列、烧录算法、调试仍由 probe-rs 处理。
 use super::runtime::{self, Api, HardwareStatus, Lease};
 use probe_rs::architecture::arm::{
-    sequences::ArmDebugSequence, ArmCommunicationInterface, ArmDebugInterface, ArmError, DapProbe, RawDapAccess,
-    RegisterAddress,
+    sequences::ArmDebugSequence, ArmCommunicationInterface, ArmDebugInterface, ArmError, DapProbe,
+    RawDapAccess, RegisterAddress,
 };
 use probe_rs::probe::{DebugProbe, DebugProbeError, Probe, WireProtocol};
 use probe_rs::CoreStatus;
@@ -21,7 +21,9 @@ fn open_native(serial: u32, api: Arc<Api>) -> Result<NativeProbe, String> {
     // 枚举和打开期间均持有租约，不允许其他线程改变 DLL 当前选择的探针。
     unsafe {
         if (api.select)(serial) < 0 {
-            return Err(format!("无法选择 J-Link {serial}，请检查设备是否仍已连接。"));
+            return Err(format!(
+                "无法选择 J-Link {serial}，请检查设备是否仍已连接。"
+            ));
         }
         let error = (api.open)();
         if !error.is_null() {
@@ -194,7 +196,13 @@ impl RawDapAccess for NativeProbe {
 
     fn raw_write_register(&mut self, address: RegisterAddress, value: u32) -> Result<(), ArmError> {
         check(
-            unsafe { (self.api.write_register)(u32::from(address.a2_and_3() / 4), u32::from(address.is_ap()), value) },
+            unsafe {
+                (self.api.write_register)(
+                    u32::from(address.a2_and_3() / 4),
+                    u32::from(address.is_ap()),
+                    value,
+                )
+            },
             "写入调试寄存器",
         )?;
         Ok(())
@@ -206,7 +214,9 @@ impl RawDapAccess for NativeProbe {
 
     fn swj_sequence(&mut self, bit_len: u8, bits: u64) -> Result<(), DebugProbeError> {
         if bit_len == 0 || bit_len > 64 {
-            return Err(DebugProbeError::Other("SWD 输出序列长度必须为 1–64 位".into()));
+            return Err(DebugProbeError::Other(
+                "SWD 输出序列长度必须为 1–64 位".into(),
+            ));
         }
         let directions = [0xffu8; 8];
         let data = bits.to_le_bytes();
@@ -256,7 +266,9 @@ impl RawDapAccess for NativeProbe {
         }
         std::thread::sleep(Duration::from_micros(u64::from(wait)));
         let status = self.hardware_status()?;
-        Ok(u32::from(status.tck != 0) | (u32::from(status.tms != 0) << 1) | (u32::from(status.reset != 0) << 7))
+        Ok(u32::from(status.tck != 0)
+            | (u32::from(status.tms != 0) << 1)
+            | (u32::from(status.reset != 0) << 7))
     }
 
     fn into_probe(self: Box<Self>) -> Box<dyn DebugProbe> {

@@ -16,7 +16,11 @@ pub fn serial_from_id(id: &str) -> Option<u32> {
 }
 
 fn usb_serial(serial: Option<&str>) -> Option<u32> {
-    serial?.trim().parse::<u32>().ok().filter(|serial| *serial != 0)
+    serial?
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|serial| *serial != 0)
 }
 
 fn is_jlink(vid: u16, pid: u16) -> bool {
@@ -25,15 +29,25 @@ fn is_jlink(vid: u16, pid: u16) -> bool {
             || (pid & 0x1000 != 0 && pid & 0x30 != 0))
 }
 
-fn add_device(probes: &mut Vec<ProbeInfo>, serial: u32, name: &str, pid: u16, hint: Option<String>) {
+fn add_device(
+    probes: &mut Vec<ProbeInfo>,
+    serial: u32,
+    name: &str,
+    pid: u16,
+    hint: Option<String>,
+) {
     // USB 和官方 DLL 可能同时发现同一探针，序列号是跨驱动的稳定身份。
     probes.retain(|probe| {
-        !(is_jlink(probe.vendor_id, probe.product_id) && usb_serial(probe.serial_number.as_deref()) == Some(serial))
+        !(is_jlink(probe.vendor_id, probe.product_id)
+            && usb_serial(probe.serial_number.as_deref()) == Some(serial))
             && probe.probe_id != format!("jlink:{serial}")
     });
     probes.push(ProbeInfo {
         probe_id: format!("jlink:{serial}"),
-        identifier: format!("{} ({serial})", if name.is_empty() { "J-Link" } else { name }),
+        identifier: format!(
+            "{} ({serial})",
+            if name.is_empty() { "J-Link" } else { name }
+        ),
         vendor_id: 0x1366,
         product_id: pid,
         serial_number: Some(serial.to_string()),
@@ -56,7 +70,11 @@ pub fn augment(probes: &mut Vec<ProbeInfo>) {
             let winusb = device
                 .driver()
                 .is_some_and(|driver| driver.eq_ignore_ascii_case("winusb"));
-            let hint = if winusb { None } else { runtime.as_ref().err().cloned() };
+            let hint = if winusb {
+                None
+            } else {
+                runtime.as_ref().err().cloned()
+            };
             add_device(
                 probes,
                 serial,

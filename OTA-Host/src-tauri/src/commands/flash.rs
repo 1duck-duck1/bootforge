@@ -116,9 +116,18 @@ fn flash_firmware_blocking(
     if !path.exists() {
         return Err(format!("文件不存在: {}", options.bin_path));
     }
-    match path.extension().and_then(|e| e.to_str()).map(str::to_lowercase).as_deref() {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_lowercase)
+        .as_deref()
+    {
         Some("bin") => {}
-        other => return Err(format!("仅支持 BIN 格式（签名产物），当前扩展名: {other:?}")),
+        other => {
+            return Err(format!(
+                "仅支持 BIN 格式（签名产物），当前扩展名: {other:?}"
+            ))
+        }
     }
 
     let data = std::fs::read(path).map_err(|e| format!("读取固件失败: {e}"))?;
@@ -130,8 +139,7 @@ fn flash_firmware_blocking(
     // MCUboot 校验开启时：槽烧录会裁剪填充并在槽尾生成 trailer；
     // 关闭时：无论目标地址，均按原始 BIN 原样写入。
     let (image_len, slot_size) = if options.require_mcuboot {
-        if data.len() < 4
-            || u32::from_le_bytes([data[0], data[1], data[2], data[3]]) != IMAGE_MAGIC
+        if data.len() < 4 || u32::from_le_bytes([data[0], data[1], data[2], data[3]]) != IMAGE_MAGIC
         {
             return Err("已开启 MCUboot 校验，但文件不是有效的 MCUboot 签名镜像".into());
         }
@@ -173,7 +181,12 @@ fn flash_firmware_blocking(
         (base + size - TRAILER_SIZE as u64, buf)
     });
 
-    let total = image.len() as u64 + if trailer.is_some() { TRAILER_SIZE as u64 } else { 0 };
+    let total = image.len() as u64
+        + if trailer.is_some() {
+            TRAILER_SIZE as u64
+        } else {
+            0
+        };
     let mut regions: Vec<(u64, &[u8])> = vec![(base, image)];
     if let Some((addr, buf)) = trailer.as_ref() {
         regions.push((*addr, &buf[..]));
@@ -191,9 +204,16 @@ fn flash_firmware_blocking(
                 "MCUboot 校验已关闭（原始 BIN）"
             },
             image.len(),
-            if trailer.is_some() { "，槽尾生成 trailer" } else { "" },
+            if trailer.is_some() {
+                "，槽尾生成 trailer"
+            } else {
+                ""
+            },
             if data.len() > image_len {
-                format!("（文件尾部 {} 字节填充/旧 trailer 跳过）", data.len() - image_len)
+                format!(
+                    "（文件尾部 {} 字节填充/旧 trailer 跳过）",
+                    data.len() - image_len
+                )
             } else {
                 String::new()
             }
@@ -207,9 +227,7 @@ fn flash_firmware_blocking(
     for (addr, bytes) in regions {
         let mut current = vec![0u8; bytes.len()];
         {
-            let mut core = session
-                .core(0)
-                .map_err(|e| format!("访问内核失败: {e}"))?;
+            let mut core = session.core(0).map_err(|e| format!("访问内核失败: {e}"))?;
             core.read(addr, &mut current)
                 .map_err(|e| format!("预校验读取失败 @0x{:08X}: {e}", addr))?;
         }
@@ -243,15 +261,23 @@ fn flash_firmware_blocking(
         let mut state = progress_state_clone.lock();
 
         let (phase, message) = match event {
-            ProgressEvent::FlashLayoutReady { .. } => ("init".to_string(), "Flash 布局准备完成".to_string()),
+            ProgressEvent::FlashLayoutReady { .. } => {
+                ("init".to_string(), "Flash 布局准备完成".to_string())
+            }
             ProgressEvent::AddProgressBar { operation, total } => match operation {
                 ProgressOperation::Erase => {
                     state.erase_total = total.unwrap_or(0);
-                    ("init".to_string(), format!("准备擦除 {} 字节", state.erase_total))
+                    (
+                        "init".to_string(),
+                        format!("准备擦除 {} 字节", state.erase_total),
+                    )
                 }
                 ProgressOperation::Program => {
                     state.program_total = total.unwrap_or(0);
-                    ("init".to_string(), format!("准备编程 {} 字节", state.program_total))
+                    (
+                        "init".to_string(),
+                        format!("准备编程 {} 字节", state.program_total),
+                    )
                 }
                 ProgressOperation::Fill => ("init".to_string(), "准备填充数据".to_string()),
                 ProgressOperation::Verify => ("init".to_string(), "准备校验".to_string()),
@@ -268,21 +294,31 @@ fn flash_firmware_blocking(
                 }
                 ProgressOperation::Verify => ("verify".to_string(), "开始校验".to_string()),
             },
-            ProgressEvent::Progress { operation, size, .. } => match operation {
+            ProgressEvent::Progress {
+                operation, size, ..
+            } => match operation {
                 ProgressOperation::Fill => ("fill".to_string(), format!("已填充 {} 字节", size)),
                 ProgressOperation::Erase => {
                     state.erase_current += size;
                     state.erase_total = state.erase_current.max(state.erase_total);
-                    ("erase".to_string(), format!("已擦除 {} 字节", state.erase_current))
+                    (
+                        "erase".to_string(),
+                        format!("已擦除 {} 字节", state.erase_current),
+                    )
                 }
                 ProgressOperation::Program => {
                     state.program_current += size;
                     (
                         "program".to_string(),
-                        format!("已编程 {}/{} 字节", state.program_current, state.program_total),
+                        format!(
+                            "已编程 {}/{} 字节",
+                            state.program_current, state.program_total
+                        ),
                     )
                 }
-                ProgressOperation::Verify => ("verify".to_string(), format!("已校验 {} 字节", size)),
+                ProgressOperation::Verify => {
+                    ("verify".to_string(), format!("已校验 {} 字节", size))
+                }
             },
             ProgressEvent::Failed(operation) => match operation {
                 ProgressOperation::Fill => ("fill".to_string(), "填充失败".to_string()),

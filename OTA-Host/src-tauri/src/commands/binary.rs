@@ -130,8 +130,10 @@ fn decode_hex(input: &str) -> Result<Vec<u8>, String> {
     let bytes = cleaned.as_bytes();
     let mut out = Vec::with_capacity(bytes.len() / 2);
     for pair in bytes.chunks_exact(2) {
-        let hi = hex_nibble(pair[0]).ok_or_else(|| format!("非法 HEX 字符: {}", pair[0] as char))?;
-        let lo = hex_nibble(pair[1]).ok_or_else(|| format!("非法 HEX 字符: {}", pair[1] as char))?;
+        let hi =
+            hex_nibble(pair[0]).ok_or_else(|| format!("非法 HEX 字符: {}", pair[0] as char))?;
+        let lo =
+            hex_nibble(pair[1]).ok_or_else(|| format!("非法 HEX 字符: {}", pair[1] as char))?;
         out.push((hi << 4) | lo);
     }
     Ok(out)
@@ -237,18 +239,12 @@ fn save_binary_sync(
         }
     }
 
-    let file_name = out
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("binary");
+    let file_name = out.file_name().and_then(|n| n.to_str()).unwrap_or("binary");
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let tmp = out.with_file_name(format!(
-        ".{file_name}.tmp-{}-{stamp}",
-        std::process::id()
-    ));
+    let tmp = out.with_file_name(format!(".{file_name}.tmp-{}-{stamp}", std::process::id()));
 
     let result = (|| -> Result<(), String> {
         let mut src_file = File::open(&src).map_err(ioe)?;
@@ -279,12 +275,7 @@ fn save_binary_sync(
     result
 }
 
-fn search_stream(
-    file: &mut File,
-    from: u64,
-    pattern: &[u8],
-    limit: usize,
-) -> io::Result<Vec<u64>> {
+fn search_stream(file: &mut File, from: u64, pattern: &[u8], limit: usize) -> io::Result<Vec<u64>> {
     let mut results = Vec::new();
     let mut carry: Vec<u8> = Vec::new();
     let mut carry_start = from;
@@ -463,10 +454,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!(
-            "ota-binary-test-{}-{stamp}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("ota-binary-test-{}-{stamp}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.bin");
         fs::write(&file, [0u8, 1, 2, 3, 4, 5, 6, 7]).unwrap();

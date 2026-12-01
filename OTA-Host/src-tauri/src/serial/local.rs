@@ -178,7 +178,8 @@ impl DataSource for LocalSerial {
 
 /// List available serial ports
 pub fn list_serial_ports() -> Result<Vec<SerialPortInfo>, String> {
-    let ports = serialport::available_ports().map_err(|e| format!("Failed to list serial ports: {}", e))?;
+    let ports =
+        serialport::available_ports().map_err(|e| format!("Failed to list serial ports: {}", e))?;
 
     Ok(ports
         .into_iter()
@@ -191,7 +192,9 @@ pub fn list_serial_ports() -> Result<Vec<SerialPortInfo>, String> {
                     info.serial_number.clone(),
                 ),
                 serialport::SerialPortType::PciPort => ("PCI".to_string(), None, None, None),
-                serialport::SerialPortType::BluetoothPort => ("Bluetooth".to_string(), None, None, None),
+                serialport::SerialPortType::BluetoothPort => {
+                    ("Bluetooth".to_string(), None, None, None)
+                }
                 serialport::SerialPortType::Unknown => ("Unknown".to_string(), None, None, None),
             };
 

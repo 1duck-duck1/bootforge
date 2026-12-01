@@ -243,7 +243,8 @@ pub fn parse_image(path: &str) -> Result<ImageInfo, String> {
 
     let mut raw_tlvs = Vec::new();
     if info.protect_tlv_size > 0 {
-        if let Err(error) = parse_tlv_area(&data, image_end, IMAGE_TLV_PROT_INFO_MAGIC, &mut raw_tlvs)
+        if let Err(error) =
+            parse_tlv_area(&data, image_end, IMAGE_TLV_PROT_INFO_MAGIC, &mut raw_tlvs)
         {
             info.message = format!("受保护 {error}");
             return Ok(info);
@@ -282,7 +283,11 @@ pub fn parse_image(path: &str) -> Result<ImageInfo, String> {
         .iter()
         .find(|tlv| matches!(tlv.tlv_type, 0x20 | 0x21 | 0x22 | 0x23 | 0x24))
     {
-        info.signature = Some(format!("{} ({} 字节)", tlv_name(tlv.tlv_type), tlv.value.len()));
+        info.signature = Some(format!(
+            "{} ({} 字节)",
+            tlv_name(tlv.tlv_type),
+            tlv.value.len()
+        ));
     }
 
     info.tlvs = raw_tlvs
@@ -359,9 +364,7 @@ fn read_slot(session: &mut probe_rs::Session, query: &SlotQuery) -> Result<SlotS
         return Err(format!("槽 {} 大小不足 {TRAILER_SIZE} 字节", query.name));
     }
 
-    let mut core = session
-        .core(0)
-        .map_err(|e| format!("访问内核失败: {e}"))?;
+    let mut core = session.core(0).map_err(|e| format!("访问内核失败: {e}"))?;
 
     let mut header = [0u8; IMAGE_HEADER_SIZE];
     core.read(query.address, &mut header)
@@ -390,7 +393,11 @@ fn read_slot(session: &mut probe_rs::Session, query: &SlotQuery) -> Result<SlotS
     let swap_raw = trailer[0];
     let image_ok = trailer_valid.then(|| decode_flag(trailer[16])).flatten();
     let copy_done = trailer_valid.then(|| decode_flag(trailer[8])).flatten();
-    let swap_info = if trailer_valid { Some(swap_raw as u32) } else { None };
+    let swap_info = if trailer_valid {
+        Some(swap_raw as u32)
+    } else {
+        None
+    };
     // swap_type 是上一次交换留下的字段，只看它会把“已确认的 test 镜像”
     // 误报成“待确认”；trailer 未初始化时也不应解释原始字节。
     let swap_state = if !trailer_valid {
@@ -449,7 +456,10 @@ pub async fn read_slot_status(
         let session = guard
             .as_mut()
             .ok_or_else(|| "尚未连接探针，请先连接".to_string())?;
-        slots.iter().map(|query| read_slot(session, query)).collect()
+        slots
+            .iter()
+            .map(|query| read_slot(session, query))
+            .collect()
     })
     .await
     .map_err(|e| format!("槽位读取任务异常: {e}"))?
@@ -547,6 +557,10 @@ mod tests {
         assert_eq!(info.hash_match, Some(true), "{}", info.message);
         assert!(info.tlvs.iter().any(|tlv| tlv.name == "SHA256"));
         assert!(info.tlvs.iter().any(|tlv| tlv.name == "ECDSA-P256"));
-        assert!(info.signature.as_deref().unwrap_or("").contains("ECDSA-P256"));
+        assert!(info
+            .signature
+            .as_deref()
+            .unwrap_or("")
+            .contains("ECDSA-P256"));
     }
 }

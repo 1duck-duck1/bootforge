@@ -53,7 +53,10 @@ fn find_control_block(core: &mut Core<'_>) -> Option<u64> {
         if core.read(address, slice).is_err() {
             return None;
         }
-        if let Some(offset) = slice.windows(RTT_ID.len()).position(|window| window == RTT_ID) {
+        if let Some(offset) = slice
+            .windows(RTT_ID.len())
+            .position(|window| window == RTT_ID)
+        {
             return Some(address + offset as u64);
         }
         if len <= RTT_ID.len() - 1 {
@@ -214,7 +217,9 @@ fn attach_rtt(
     scan_mode: &str,
     address: Option<u64>,
 ) -> Result<(Rtt, RttConfig), String> {
-    let mut core = session.core(0).map_err(|error| format!("访问内核失败: {error}"))?;
+    let mut core = session
+        .core(0)
+        .map_err(|error| format!("访问内核失败: {error}"))?;
     attach_with_core(&mut core, scan_mode, address)
 }
 
@@ -372,7 +377,8 @@ fn spawn_poller(
                                         running: true,
                                         attached: false,
                                         error: Some(
-                                            "RTT 控制块暂时不可用（目标可能正在复位），正在重试…".into(),
+                                            "RTT 控制块暂时不可用（目标可能正在复位），正在重试…"
+                                                .into(),
                                         ),
                                         config: None,
                                     },
@@ -490,15 +496,16 @@ pub async fn start_rtt(
     let scan_mode = options.scan_mode.clone().unwrap_or_else(|| "auto".into());
     let address = options.address;
 
-    let attached = tauri::async_runtime::spawn_blocking(move || -> Result<(Rtt, RttConfig), String> {
-        let mut guard = session_slot.lock();
-        let Some(session) = guard.as_mut() else {
-            return Err("探针未连接".into());
-        };
-        attach_rtt(session, &scan_mode, address)
-    })
-    .await
-    .map_err(|error| format!("RTT 附着任务异常: {error}"))?;
+    let attached =
+        tauri::async_runtime::spawn_blocking(move || -> Result<(Rtt, RttConfig), String> {
+            let mut guard = session_slot.lock();
+            let Some(session) = guard.as_mut() else {
+                return Err("探针未连接".into());
+            };
+            attach_rtt(session, &scan_mode, address)
+        })
+        .await
+        .map_err(|error| format!("RTT 附着任务异常: {error}"))?;
 
     let (rtt, config) = match attached {
         Ok(attached) => attached,

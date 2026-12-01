@@ -43,7 +43,13 @@ pub async fn serial_ota_flash(
     tokio::task::spawn_blocking(move || {
         // 读线程最多阻塞 50ms，留出余量确保它已退出
         std::thread::sleep(Duration::from_millis(120));
-        ota::run(&app, &serial, &image_path, deny_downgrade, &ota_state.cancel)
+        ota::run(
+            &app,
+            &serial,
+            &image_path,
+            deny_downgrade,
+            &ota_state.cancel,
+        )
     })
     .await
     .map_err(|e| format!("串口 OTA 任务异常: {e}"))?
@@ -58,9 +64,7 @@ pub fn serial_ota_abort(state: State<'_, AppState>) -> Result<(), String> {
 /// 读取设备信息（协议/UID/双槽版本/槽容量/交换状态）。
 /// 会先让应用复位进入 Bootloader 查询，结束后发 EXIT 立即返回应用，不擦写 Flash。
 #[tauri::command]
-pub async fn serial_ota_device_info(
-    state: State<'_, AppState>,
-) -> Result<DeviceStatus, String> {
+pub async fn serial_ota_device_info(state: State<'_, AppState>) -> Result<DeviceStatus, String> {
     if state.serial_ota.running.swap(true, Ordering::AcqRel) {
         return Err("已有串口 OTA 任务正在进行".to_string());
     }

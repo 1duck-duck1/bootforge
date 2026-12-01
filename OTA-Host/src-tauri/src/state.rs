@@ -17,7 +17,9 @@ pub struct RunGeneration(AtomicU64);
 impl RunGeneration {
     /// 开始新一轮运行，返回本轮代次
     pub fn start(&self) -> u64 {
-        let previous = self.update(|v| Some(((v >> 1) + 1) << 1 | 1)).unwrap_or_default();
+        let previous = self
+            .update(|v| Some(((v >> 1) + 1) << 1 | 1))
+            .unwrap_or_default();
         (previous >> 1) + 1
     }
 
@@ -53,7 +55,12 @@ impl RunGeneration {
     /// 循环自行结束时调用：只有仍是当前代次才会标记为停止
     pub fn finish(&self, generation: u64) -> bool {
         self.0
-            .compare_exchange(generation << 1 | 1, generation << 1, Ordering::SeqCst, Ordering::SeqCst)
+            .compare_exchange(
+                generation << 1 | 1,
+                generation << 1,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
             .is_ok()
     }
 

@@ -35,7 +35,10 @@ pub fn list_serial_ports_cmd() -> Result<Vec<SerialPortInfo>, String> {
 
 /// Connect to a serial port
 #[tauri::command]
-pub async fn connect_serial(config: SerialConfig, state: State<'_, AppState>) -> Result<(), String> {
+pub async fn connect_serial(
+    config: SerialConfig,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
     if state.serial_ota.running.load(Ordering::Acquire) {
         return Err("串口 OTA 正在进行，暂时不能重新连接串口".to_string());
     }
@@ -105,11 +108,16 @@ async fn run_blocking<T: Send + 'static>(
         .map_err(|e| format!("Task join error: {}", e))?
 }
 
-async fn write_serial_bytes(serial_state: &Arc<SerialState>, data: Vec<u8>) -> Result<usize, String> {
+async fn write_serial_bytes(
+    serial_state: &Arc<SerialState>,
+    data: Vec<u8>,
+) -> Result<usize, String> {
     let serial_state = Arc::clone(serial_state);
     run_blocking(move || {
         let mut guard = serial_state.datasource.lock();
-        let ds = guard.as_mut().ok_or_else(|| "Serial port not connected".to_string())?;
+        let ds = guard
+            .as_mut()
+            .ok_or_else(|| "Serial port not connected".to_string())?;
         ds.write(&data)
     })
     .await
