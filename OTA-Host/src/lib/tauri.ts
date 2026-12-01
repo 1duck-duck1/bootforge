@@ -287,7 +287,6 @@ export interface MemoryReadResult {
   length: number;
   output_path: string | null;
   sha256: string;
-  preview_hex: string;
   elapsed_ms: number;
 }
 

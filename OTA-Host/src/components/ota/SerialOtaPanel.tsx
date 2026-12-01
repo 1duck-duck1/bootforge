@@ -195,6 +195,16 @@ export function SerialOtaPanel() {
     }
   }, [signResult, restoreImage]);
 
+  // 固件路径会持久化，但镜像校验结果不会：重启后自动补一次校验。
+  // 用 ref 记录已尝试的路径，文件失效时避免反复重试。
+  const autoInspectRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!binPath || inspectedImage) return;
+    if (autoInspectRef.current === binPath) return;
+    autoInspectRef.current = binPath;
+    void inspect(binPath);
+  }, [binPath, inspectedImage, inspect]);
+
   const imageCounter = inspectedImage?.security_counter ?? null;
   const deviceCounter = deviceInfo?.security_counter ?? null;
   const imageOverCapacity = imageCounter !== null && imageCounter > 4096;
@@ -366,29 +376,6 @@ export function SerialOtaPanel() {
               )}
             </div>
 
-            {running && (
-              <div className="space-y-1.5">
-                <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-                  <div
-                    className={cn(
-                      "h-full rounded-full transition-all duration-200",
-                      phase === "complete"
-                        ? "bg-success"
-                        : phase === "error"
-                          ? "bg-destructive"
-                          : "bg-primary"
-                    )}
-                    style={{ width: `${Math.max(2, percent)}%` }}
-                  />
-                </div>
-                <div className="flex justify-between gap-3 text-xs text-muted-foreground">
-                  <span className="truncate">{PHASE_LABELS[phase] ?? phase}</span>
-                  <span className="shrink-0 font-medium text-primary">
-                    {percent}% · {formatBytes(sent)} / {formatBytes(total)}
-                  </span>
-                </div>
-              </div>
-            )}
           </div>
         ) : (
           <button
@@ -500,6 +487,19 @@ export function SerialOtaPanel() {
                   <span className="truncate text-[10px]">{step}</span>
                 </div>
               ))}
+            </div>
+            <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+              <div
+                className={cn(
+                  "h-full rounded-full transition-all duration-200",
+                  phase === "complete"
+                    ? "bg-success"
+                    : phase === "error"
+                      ? "bg-destructive"
+                      : "bg-primary"
+                )}
+                style={{ width: `${Math.max(2, percent)}%` }}
+              />
             </div>
             <div className="flex justify-between text-[10px] text-muted-foreground">
               <span>{PHASE_LABELS[phase] ?? phase}</span>
@@ -614,7 +614,7 @@ export function SerialOtaPanel() {
           </div>
         ) : (
           <p className="text-[11px] text-muted-foreground/70">
-            尚未读取。连接后点击工具栏“读取设备”，查询主/副槽版本与安全计数。
+            尚未读取。连接串口后点击本卡片右上角“读取”，查询主/副槽版本与安全计数。
           </p>
         )}
       </CardContent>

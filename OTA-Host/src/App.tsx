@@ -7,6 +7,8 @@ import { RttStartPanel } from "@/components/rtt/RttStartPanel";
 import { ProbeConnector } from "@/components/probe/ProbeConnector";
 import { WORKSPACE_BY_MODE, WORKSPACE_REGISTRY } from "@/components/modes";
 import { BinaryInspector } from "@/components/binary/BinaryInspector";
+import { JLinkSidebar } from "@/components/jlink/JLinkSidebar";
+import { OtaSidebar } from "@/components/ota/OtaSidebar";
 import { useAppStore } from "@/stores/appStore";
 import { useFlashStore } from "@/stores/flashStore";
 import { useLogStore } from "@/stores/logStore";
@@ -24,7 +26,7 @@ function App() {
   // 右侧检查器宽度可拖拽，复刻 OmniProbe Inspector 交互
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [inspectorWidth, setInspectorWidth] = useState(288);
-  const showInspector = inspectorOpen && mode !== "ota";
+  const showInspector = inspectorOpen;
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark");
@@ -127,6 +129,10 @@ function App() {
                     <RttStartPanel />
                   ) : mode === "binary" ? (
                     <BinaryInspector />
+                  ) : mode === "jlink" ? (
+                    <JLinkSidebar />
+                  ) : mode === "ota" ? (
+                    <OtaSidebar />
                   ) : (
                     <div className="h-full overflow-y-auto p-3">
                       <ProbeConnector disabled={flashing} />

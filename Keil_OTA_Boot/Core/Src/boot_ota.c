@@ -14,9 +14,11 @@
  * 镜像写入 secondary 槽，校验 CRC32、SHA-256 和 MCUboot 头 magic 后
  * 标记为 pending。签名校验和真正的 swap 仍由 MCUboot（boot_go）完成。
  *
- * 协议 v3：QUERY 返回 44 字节 STATUS 帧，包含协议/引导版本、设备 UID、
- * 槽大小、swap 状态和 OTP 安全计数器（防回滚）。EXIT 用于在应用请求的
- * 正常 OTA 窗口中提前退出，让主机升级后立即校验运行镜像，而不必等空闲超时。
+ * 协议 v4：QUERY 返回 44 字节 STATUS 帧，包含协议/引导版本、设备 UID、
+ * 槽大小、swap 状态和 OTP 安全计数器（防回滚）。START 新增 44 字节格式
+ * （总长 + CRC32 + 偏移 + 前缀 SHA-256），支持从已写偏移继续传输；8 字节
+ * 旧格式仍兼容，表示从 0 全量开始。EXIT 用于在应用请求的正常 OTA 窗口中
+ * 提前退出，让主机升级后立即校验运行镜像，而不必等空闲超时。
  */
 #include <string.h>
 
@@ -51,8 +53,8 @@
 #define OTA_FRAME_NACK          0x82
 #define OTA_FRAME_STATUS        0x83
 
-/* 协议 v3：STATUS 额外上报设备安全计数器（防回滚）。 */
-#define OTA_PROTOCOL_VERSION    3U
+/* 协议 v4：STATUS 布局与 v3 相同，START 新增 44 字节“偏移 + 前缀 SHA-256”续传语义。 */
+#define OTA_PROTOCOL_VERSION    4U
 #define OTA_BOOT_VERSION        0x01000000UL  /* 1.0.0 (0xMMmmRRRR) */
 #define OTA_STATUS_LEN          44U
 
@@ -67,6 +69,7 @@
 #define OTA_ERR_BUSY            7
 #define OTA_ERR_TOO_BIG         8
 #define OTA_ERR_SEC_CNT         9
+#define OTA_ERR_RESUME          10
 
 #define OTA_STATE_IDLE          0
 #define OTA_STATE_RECEIVING     1
@@ -74,9 +77,10 @@
 
 #define OTA_MAX_PAYLOAD         1024
 #define OTA_DATA_MIN            8
+#define OTA_VERIFY_BUF_SIZE     256U
 /* TYPE + SEQ + LEN + PAYLOAD + CRC16 */
 #define OTA_MAX_FRAME           (5 + OTA_MAX_PAYLOAD + 2)
-/* 设备侧帧只携带小负载（ACK/NACK/STATUS v3 = 44 B）。 */
+/* 设备侧帧只携带小负载（ACK/NACK/STATUS v4 = 44 B）。 */
 #define OTA_TX_MAX_PAYLOAD      64
 
 /* MCUboot 镜像头 magic，小端序，位于 secondary 槽偏移 0。 */
@@ -91,6 +95,8 @@
 /* 状态                                                                   */
 /* ---------------------------------------------------------------------- */
 static uint8_t  frame_buf[OTA_MAX_FRAME];
+/* 断点续传前缀校验 / 后续 END 验签共用的分块读取缓冲。 */
+static uint8_t  verify_buf[OTA_VERIFY_BUF_SIZE];
 static uint16_t frame_len;
 static uint8_t  in_frame;
 static uint8_t  escaped;
@@ -358,18 +364,47 @@ static void ota_handle_start(uint8_t seq, const uint8_t *p, uint16_t len)
 {
     uint32_t total;
     uint32_t crc;
+    uint32_t offset = 0U;
+    uint8_t prefix_sha[TC_SHA256_DIGEST_SIZE] = {0};
+    uint32_t old_total = 0U;
+    uint32_t old_next = 0U;
+    uint32_t magic;
+    uint32_t crc_prefix;
+    uint32_t pos;
+    uint32_t chunk;
+    struct tc_sha256_state_struct prefix_state;
+    uint8_t digest[TC_SHA256_DIGEST_SIZE];
 
-    if (len != 8) {
+    if (len == 8U) {
+        total = rd_le32(&p[0]);
+        crc = rd_le32(&p[4]);
+    } else if (len == 44U) {
+        total = rd_le32(&p[0]);
+        crc = rd_le32(&p[4]);
+        offset = rd_le32(&p[8]);
+        memcpy(prefix_sha, &p[12], sizeof(prefix_sha));
+    } else {
         ota_nack(seq, OTA_ERR_PARAM, img_next);
         return;
     }
-    if (ota_state != OTA_STATE_IDLE) {
+
+    if (ota_state == OTA_STATE_READY) {
         ota_nack(seq, OTA_ERR_BUSY, img_next);
         return;
     }
 
-    total = rd_le32(&p[0]);
-    crc = rd_le32(&p[4]);
+    if (ota_state == OTA_STATE_RECEIVING) {
+        old_total = img_total;
+        old_next = img_next;
+        /* offset=0 允许重新开始；续传必须总长一致且不能越过已写偏移。 */
+        if (offset != 0U &&
+            (total != old_total || offset > old_next)) {
+            ota_session_reset();
+            ota_nack(seq, OTA_ERR_RESUME, 0);
+            return;
+        }
+        ota_session_reset();
+    }
 
     if (flash_area_open(FLASH_AREA_IMAGE_SECONDARY(0), &img_fa) != 0 ||
         img_fa == NULL) {
@@ -377,7 +412,8 @@ static void ota_handle_start(uint8_t seq, const uint8_t *p, uint16_t len)
         ota_nack(seq, OTA_ERR_PARAM, 0);
         return;
     }
-    if (total <= MCUBOOT_APP_HEADER_SIZE || total > img_fa->fa_size) {
+    if (total <= MCUBOOT_APP_HEADER_SIZE || total > img_fa->fa_size ||
+        offset > total) {
         ota_nack(seq, (total > img_fa->fa_size) ? OTA_ERR_TOO_BIG
                                                 : OTA_ERR_PARAM, 0);
         flash_area_close(img_fa);
@@ -385,25 +421,80 @@ static void ota_handle_start(uint8_t seq, const uint8_t *p, uint16_t len)
         return;
     }
 
-    /* 只擦除本镜像占用的扇区，加上槽尾扇区——MCUboot 的 trailer 就在那里
-     * （boot_set_pending() 只编程、不擦除）。整槽镜像仍会擦满三个 128 KB
-     * 扇区，最坏情况由主机 30 s 的 START 超时兜底。 */
-    MCUBOOT_LOG_INF("OTA START size=%u", (unsigned)total);
-    if (ota_erase_image(img_fa, total) != 0) {
-        ota_nack(seq, OTA_ERR_ERASE, 0);
-        flash_area_close(img_fa);
-        img_fa = NULL;
+    if (offset == 0U) {
+        /* 只擦除本镜像占用的扇区，加上槽尾扇区——MCUboot 的 trailer 就在那里
+         * （boot_set_pending() 只编程、不擦除）。整槽镜像仍会擦满三个 128 KB
+         * 扇区，最坏情况由主机 30 s 的 START 超时兜底。 */
+        MCUBOOT_LOG_INF("OTA START size=%u", (unsigned)total);
+        if (ota_erase_image(img_fa, total) != 0) {
+            ota_nack(seq, OTA_ERR_ERASE, 0);
+            flash_area_close(img_fa);
+            img_fa = NULL;
+            return;
+        }
+
+        img_total = total;
+        img_next = 0;
+        img_crc_expect = crc;
+        img_crc_run = 0xFFFFFFFFU;
+        (void)tc_sha256_init(&img_sha);
+        ota_state = OTA_STATE_RECEIVING;
+
+        ota_ack(seq, OTA_ERR_NONE, 0);
+        return;
+    }
+
+    /* 断点续传：校验已写入前缀，重建 CRC/SHA 运行状态，不擦除 Flash。 */
+    if (offset < 4U) {
+        ota_session_reset();
+        ota_nack(seq, OTA_ERR_RESUME, 0);
+        return;
+    }
+    if (flash_area_read(img_fa, 0U, &magic, sizeof(magic)) != 0 ||
+        magic != OTA_IMAGE_MAGIC) {
+        ota_session_reset();
+        ota_nack(seq, OTA_ERR_RESUME, 0);
+        return;
+    }
+
+    crc_prefix = 0xFFFFFFFFU;
+    (void)tc_sha256_init(&img_sha);
+    pos = 0U;
+    while (pos < offset) {
+        chunk = offset - pos;
+        if (chunk > OTA_VERIFY_BUF_SIZE) {
+            chunk = OTA_VERIFY_BUF_SIZE;
+        }
+        if (flash_area_read(img_fa, pos, verify_buf, chunk) != 0) {
+            ota_session_reset();
+            ota_nack(seq, OTA_ERR_RESUME, 0);
+            return;
+        }
+        crc_prefix = crc32_update(crc_prefix, verify_buf, chunk);
+        (void)tc_sha256_update(&img_sha, verify_buf, chunk);
+        pos += chunk;
+    }
+
+    /* final 会修改上下文，用副本生成摘要，img_sha 继续保留为运行状态。 */
+    prefix_state = img_sha;
+    (void)tc_sha256_final(digest, &prefix_state);
+    if (memcmp(digest, prefix_sha, sizeof(digest)) != 0) {
+        ota_session_reset();
+        ota_nack(seq, OTA_ERR_RESUME, 0);
+        MCUBOOT_LOG_ERR("OTA RESUME prefix mismatch at %u/%u",
+                        (unsigned)offset, (unsigned)total);
         return;
     }
 
     img_total = total;
-    img_next = 0;
+    img_next = offset;
     img_crc_expect = crc;
-    img_crc_run = 0xFFFFFFFFU;
-    (void)tc_sha256_init(&img_sha);
+    img_crc_run = crc_prefix;
     ota_state = OTA_STATE_RECEIVING;
 
-    ota_ack(seq, OTA_ERR_NONE, 0);
+    ota_ack(seq, OTA_ERR_NONE, offset);
+    MCUBOOT_LOG_INF("OTA RESUME offset=%u total=%u",
+                    (unsigned)offset, (unsigned)total);
 }
 
 static void ota_handle_data(uint8_t seq, const uint8_t *p, uint16_t len)
@@ -530,7 +621,7 @@ static void ota_handle_abort(uint8_t seq)
 }
 
 /*
- * STATUS v3 布局（44 字节，小端）：
+ * STATUS v4 布局（44 字节，小端；布局与 v3 相同）：
  *   [0]  协议版本                 [1]  OTA 状态
  *   [2]  活动槽（0=primary）      [3]  boot_swap_type()
  *   [4]  会话偏移                 [8]  会话总长

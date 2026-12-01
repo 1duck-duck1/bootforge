@@ -8,10 +8,12 @@
 //! 流程：OTA 握手（让 App 复位进入 Boot）-> QUERY（确认 Boot 在线并中止旧会话）
 //!       -> START（按镜像大小擦除副槽扇区）-> DATA（每块 1020 字节，Stop-and-Wait）
 //!       -> END（CRC32/SHA-256 校验）-> APPLY（boot_set_pending + 复位）
-//!       -> 回连 QUERY 校验运行版本 -> EXIT（立即返回应用）。
+//!       -> 轮询 App confirm=1 -> 回连 QUERY 校验运行版本 -> EXIT（立即返回应用）。
 //!
-//! QUERY 在协议 v3 中返回 44 字节设备信息（协议/Boot 版本、UID、双槽版本、
+//! QUERY 在协议 v3/v4 中返回 44 字节设备信息（协议/Boot 版本、UID、双槽版本、
 //! 槽容量、交换状态、OTP 安全计数器），"读取设备状态"与升级后校验共用该查询。
+//! v4 的 START 支持 44 字节续传格式（偏移 + 前缀 SHA-256），可从设备已写偏移
+//! 继续传输；8 字节旧格式仍兼容。
 //!
 //! 串口接收/写 flash 全部在 Bootloader 内完成；App 只负责在收到 "OTA\n"
 //! 后置备份寄存器标志并复位。App 无法启动时 Boot 会常驻 OTA 模式。
@@ -23,8 +25,9 @@ use crate::state::SerialState;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 const SOF: u8 = 0x7E;
 const ESC: u8 = 0x7D;
@@ -42,15 +45,18 @@ const FRAME_ACK: u8 = 0x81;
 const FRAME_NACK: u8 = 0x82;
 const FRAME_STATUS: u8 = 0x83;
 
-const PROTOCOL_VERSION: u8 = 3;
+#[cfg_attr(not(test), allow(dead_code))]
+const PROTOCOL_VERSION: u8 = 4;
 const STATUS_LEN_V1: usize = 17;
 const STATUS_LEN_V2: usize = 40;
 const STATUS_LEN_V3: usize = 44;
+/* v4 与 v3 的 STATUS 布局相同（44 B），仅 START 新增续传格式。 */
 
 const ERR_NONE: u8 = 0;
 const ERR_OFFSET: u8 = 4;
 const ERR_NO_SESSION: u8 = 6;
 const ERR_BUSY: u8 = 7;
+const ERR_RESUME: u8 = 10;
 
 const STATE_IDLE: u8 = 0;
 const STATE_RECEIVING: u8 = 1;
@@ -70,13 +76,14 @@ const APPLY_TIMEOUT: Duration = Duration::from_secs(3);
 const DATA_RETRIES: u32 = 5;
 const MAX_RX_BUFFER: usize = 8192;
 
-/// MCUboot swap + application startup + the app's confirmation window must
-/// finish before the host asks the device to re-enter the bootloader for
-/// version verification. The scratch swap erases three 128 KB sectors, which
-/// can take several seconds, so this must stay well above the app's
-/// APP_CONFIRM_SETTLE_MS (currently 5 s); otherwise the reconnect reset
-/// interrupts the confirmation and MCUboot reverts the test image.
+/// 旧固件没有 `confirm` 查询命令时的回退等待。MCUboot swap + 应用启动 +
+/// APP_CONFIRM_SETTLE_MS（当前 5 s）必须完成，否则回连复位会打断确认并触发回滚。
 const POST_APPLY_WAIT: Duration = Duration::from_millis(15000);
+/// 新固件：轮询应用 `confirm=1`，确认后立即回连，不再固定等 15 s。
+const CONFIRM_POLL_TIMEOUT: Duration = Duration::from_secs(40);
+const CONFIRM_POLL_INTERVAL: Duration = Duration::from_millis(300);
+const CONFIRM_RESPONSE_WAIT: Duration = Duration::from_millis(300);
+const CONFIRM_FALLBACK_AFTER: Duration = Duration::from_secs(10);
 const BOOT_HANDSHAKE_WAIT: Duration = Duration::from_millis(900);
 const VERIFY_ATTEMPTS: u32 = 3;
 
@@ -125,6 +132,44 @@ pub struct SerialOtaProgress {
     pub log: bool,
 }
 
+/// OTA 阶段计时：记录阶段切换时刻与各阶段耗时，用于在流程日志里打印时间戳。
+struct PhaseTrace {
+    session_start: Instant,
+    phase: String,
+    phase_start: Instant,
+    durations: Vec<(String, Duration)>,
+}
+
+static PHASE_TRACE: OnceLock<Mutex<PhaseTrace>> = OnceLock::new();
+
+/// 每次 OTA 会话开始时重置计时（`start` 与总耗时共用同一基准）。
+fn phase_trace_begin(start: Instant) {
+    let trace = PhaseTrace {
+        session_start: start,
+        phase: String::new(),
+        phase_start: start,
+        durations: Vec::new(),
+    };
+    if let Some(mutex) = PHASE_TRACE.get() {
+        if let Ok(mut guard) = mutex.lock() {
+            *guard = trace;
+        }
+    } else {
+        let _ = PHASE_TRACE.set(Mutex::new(trace));
+    }
+}
+
+impl PhaseTrace {
+    fn summary(&self, total: Duration) -> String {
+        let mut text = String::from("阶段耗时");
+        for (phase, duration) in &self.durations {
+            text.push_str(&format!(" · {phase} {:.2}s", duration.as_secs_f64()));
+        }
+        text.push_str(&format!(" · 合计 {:.2}s", total.as_secs_f64()));
+        text
+    }
+}
+
 #[derive(Debug)]
 struct Frame {
     ftype: u8,
@@ -134,8 +179,14 @@ struct Frame {
 
 #[derive(Debug)]
 enum Reply {
-    Ack { code: u8, next: u32 },
-    Nack { reason: u8, expected: u32 },
+    Ack {
+        code: u8,
+        next: u32,
+    },
+    Nack {
+        reason: u8,
+        expected: u32,
+    },
     Status {
         protocol_version: u8,
         state: u8,
@@ -426,10 +477,16 @@ fn transfer_chunk(
         }
         link.write_all(&wire)?;
         match wait_reply(link, seq, Instant::now() + ACK_TIMEOUT)? {
-            Some(Reply::Ack { code: ERR_NONE, next }) => return Ok(next),
+            Some(Reply::Ack {
+                code: ERR_NONE,
+                next,
+            }) => return Ok(next),
             Some(Reply::Ack { code, .. }) => return Err(format!("DATA 返回错误码 {code}")),
             // 偏移不匹配：设备告诉我们它期望的位置，按该位置重发
-            Some(Reply::Nack { reason: ERR_OFFSET, expected }) => return Ok(expected),
+            Some(Reply::Nack {
+                reason: ERR_OFFSET,
+                expected,
+            }) => return Ok(expected),
             Some(Reply::Nack { reason, expected }) => {
                 return Err(format!(
                     "DATA 被拒绝：{}（设备期望偏移 {}）",
@@ -623,6 +680,7 @@ fn reason_text(reason: u8) -> &'static str {
         7 => "设备忙",
         8 => "镜像超出副槽容量",
         9 => "安全计数器无效（低于设备值或超出 OTP 容量）",
+        ERR_RESUME => "断点续传前缀校验失败",
         _ => "未知错误",
     }
 }
@@ -648,6 +706,64 @@ fn alloc_seq(seq: &mut u8) -> u8 {
     let value = *seq;
     *seq = (*seq).wrapping_add(1);
     value
+}
+
+/// START 负载：v3 为 8 字节全量开始；v4 续传为 44 字节，追加偏移和前缀 SHA-256。
+fn build_start_payload(
+    total: u32,
+    crc: u32,
+    offset: u32,
+    prefix_sha: Option<&[u8; 32]>,
+) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(if offset > 0 { 44 } else { 8 });
+    payload.extend_from_slice(&total.to_le_bytes());
+    payload.extend_from_slice(&crc.to_le_bytes());
+    if offset > 0 {
+        payload.extend_from_slice(&offset.to_le_bytes());
+        payload.extend_from_slice(prefix_sha.copied().unwrap_or([0u8; 32]).as_slice());
+    }
+    payload
+}
+
+/// 主机侧续传进度文件：设备复位/上位机重启后仍可从上次 ACK 偏移继续。
+fn resume_record_path(app: &AppHandle) -> Option<std::path::PathBuf> {
+    app.path()
+        .app_data_dir()
+        .ok()
+        .map(|dir| dir.join("ota_resume.txt"))
+}
+
+fn load_resume_offset(app: &AppHandle, image_sha: &str, uid: &str, total: u32) -> Option<u32> {
+    let text = std::fs::read_to_string(resume_record_path(app)?).ok()?;
+    let mut lines = text.lines();
+    if lines.next()? != image_sha {
+        return None;
+    }
+    if lines.next()? != uid {
+        return None;
+    }
+    let saved_total: u32 = lines.next()?.trim().parse().ok()?;
+    let offset: u32 = lines.next()?.trim().parse().ok()?;
+    if saved_total != total || offset == 0 || offset > total {
+        return None;
+    }
+    Some(offset)
+}
+
+fn save_resume_offset(app: &AppHandle, image_sha: &str, uid: &str, total: u32, offset: u32) {
+    let Some(path) = resume_record_path(app) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, format!("{image_sha}\n{uid}\n{total}\n{offset}\n"));
+}
+
+fn clear_resume_offset(app: &AppHandle) {
+    if let Some(path) = resume_record_path(app) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 fn crc16_ccitt(data: &[u8]) -> u16 {
@@ -704,13 +820,13 @@ fn encode_frame(ftype: u8, seq: u8, payload: &[u8]) -> Vec<u8> {
     wire
 }
 
-fn emit_progress(
+fn emit_event(
     app: &AppHandle,
     phase: &str,
     progress: f64,
     sent: u64,
     total: u64,
-    message: impl Into<String>,
+    message: String,
     log: bool,
 ) {
     let _ = app.emit(
@@ -720,10 +836,73 @@ fn emit_progress(
             progress: progress.clamp(0.0, 1.0),
             sent,
             total,
-            message: message.into(),
+            message,
             log,
         },
     );
+}
+
+fn emit_progress(
+    app: &AppHandle,
+    phase: &str,
+    progress: f64,
+    sent: u64,
+    total: u64,
+    message: impl Into<String>,
+    log: bool,
+) {
+    let now = Instant::now();
+    let message = message.into();
+    let mut stamp: Option<String> = None;
+    let mut stage_line: Option<String> = None;
+    let mut summary_line: Option<String> = None;
+
+    if let Some(mutex) = PHASE_TRACE.get() {
+        if let Ok(mut guard) = mutex.lock() {
+            let trace = &mut *guard;
+            let elapsed = now.duration_since(trace.session_start);
+            stamp = Some(format!("[+{:.2}s]", elapsed.as_secs_f64()));
+
+            if trace.phase.is_empty() {
+                trace.phase = phase.to_string();
+                trace.phase_start = now;
+            } else if trace.phase != phase {
+                let spent = now.duration_since(trace.phase_start);
+                stage_line = Some(format!(
+                    "{} 阶段 {} 用时 {:.2} s",
+                    stamp.as_deref().unwrap_or(""),
+                    trace.phase,
+                    spent.as_secs_f64()
+                ));
+                trace.durations.push((trace.phase.clone(), spent));
+                trace.phase = phase.to_string();
+                trace.phase_start = now;
+
+                if phase == "complete" {
+                    summary_line = Some(format!(
+                        "{} {}",
+                        stamp.as_deref().unwrap_or(""),
+                        trace.summary(elapsed)
+                    ));
+                }
+            }
+        }
+    }
+
+    // 阶段切换行先于该阶段的第一条日志，便于在流程日志里对齐时间。
+    if let Some(line) = stage_line {
+        emit_event(app, phase, progress, sent, total, line, true);
+    }
+
+    let text = match (&stamp, log) {
+        (Some(prefix), true) => format!("{prefix} {message}"),
+        _ => message,
+    };
+    emit_event(app, phase, progress, sent, total, text, log);
+
+    if let Some(line) = summary_line {
+        emit_event(app, phase, progress, sent, total, line, true);
+    }
 }
 
 /// 出错时尽量让设备回到 IDLE，避免下次 START 收到 BUSY。
@@ -757,6 +936,103 @@ fn send_exit(link: &mut Link, seq: &mut u8) {
     );
 }
 
+/// 轮询应用侧的 `confirm=1`。应用在新镜像启动后先自检，再稳定运行
+/// APP_CONFIRM_SETTLE_MS，最后调用 `boot_set_confirmed`；在此之前复位设备会
+/// 触发 MCUboot 回滚，所以必须等确认完成再发 `OTA\n`。
+///
+/// 旧固件没有 `c` 命令，3 秒内收不到任何响应就回退到原来的固定等待。
+fn wait_app_confirmed(
+    app: &AppHandle,
+    link: &mut Link,
+    start: Instant,
+    deadline: Instant,
+    total: u32,
+) -> bool {
+    let _ = link.flush_input();
+    let mut saw_response = false;
+    let mut last_log = Instant::now();
+
+    while Instant::now() < deadline {
+        if link.cancelled() {
+            return false;
+        }
+
+        if link.write_all(b"c").is_err() {
+            std::thread::sleep(CONFIRM_POLL_INTERVAL);
+            continue;
+        }
+
+        let read_deadline = Instant::now() + CONFIRM_RESPONSE_WAIT;
+        let mut text = String::new();
+        while Instant::now() < read_deadline {
+            match link.read_into_buffer() {
+                Ok(0) => {
+                    if !text.is_empty() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Ok(_) => {
+                    let bytes: Vec<u8> = link.rx.drain(..).collect();
+                    text.push_str(&String::from_utf8_lossy(&bytes));
+                    if text.contains("confirm=1") {
+                        emit_progress(
+                            app,
+                            "verify",
+                            1.0,
+                            total as u64,
+                            total as u64,
+                            "应用已确认新镜像，准备读取运行版本...",
+                            true,
+                        );
+                        return true;
+                    }
+                    if text.contains("confirm=0") {
+                        saw_response = true;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+
+        if !saw_response && start.elapsed() >= CONFIRM_FALLBACK_AFTER {
+            emit_progress(
+                app,
+                "verify",
+                1.0,
+                total as u64,
+                total as u64,
+                "应用未响应确认查询，回退到固定等待...",
+                true,
+            );
+            let remaining = POST_APPLY_WAIT.saturating_sub(start.elapsed());
+            std::thread::sleep(remaining);
+            return true;
+        }
+
+        if last_log.elapsed() >= Duration::from_secs(1) {
+            emit_progress(
+                app,
+                "verify",
+                1.0,
+                total as u64,
+                total as u64,
+                if saw_response {
+                    "等待应用完成自检并确认新镜像..."
+                } else {
+                    "等待应用启动并响应确认查询..."
+                },
+                true,
+            );
+            last_log = Instant::now();
+        }
+
+        std::thread::sleep(CONFIRM_POLL_INTERVAL);
+    }
+
+    false
+}
+
 /// APPLY 后设备会复位并完成 swap。等待应用启动后发送 `OTA\n` 让其重新进入
 /// Bootloader，用 QUERY 读取主槽版本，再发 EXIT 立即返回应用。
 fn verify_running_version(
@@ -776,7 +1052,19 @@ fn verify_running_version(
         true,
     );
 
-    std::thread::sleep(POST_APPLY_WAIT);
+    let start = Instant::now();
+    if !wait_app_confirmed(app, link, start, start + CONFIRM_POLL_TIMEOUT, total) {
+        emit_progress(
+            app,
+            "verify",
+            1.0,
+            total as u64,
+            total as u64,
+            "应用未在超时前确认新镜像，跳过回连校验以避免触发回滚",
+            true,
+        );
+        return (None, false);
+    }
 
     let mut last_error = String::new();
     for attempt in 0..VERIFY_ATTEMPTS {
@@ -834,13 +1122,9 @@ fn verify_running_version(
 
 /// 读取设备信息：让应用重启进入 Bootloader 查询，随后发 EXIT 立即回到应用。
 /// 不会擦写 Flash。
-pub fn read_device_info(
-    serial: &SerialState,
-    cancel: &AtomicBool,
-) -> Result<DeviceStatus, String> {
+pub fn read_device_info(serial: &SerialState, cancel: &AtomicBool) -> Result<DeviceStatus, String> {
     let mut link = Link::new(serial, cancel);
-    link.flush_input()
-        .map_err(|e| format!("串口不可用: {e}"))?;
+    link.flush_input().map_err(|e| format!("串口不可用: {e}"))?;
 
     let mut seq = 1u8;
     link.write_all(b"OTA\n")
@@ -870,6 +1154,7 @@ pub fn run(
     cancel: &AtomicBool,
 ) -> Result<SerialOtaResult, String> {
     let started = Instant::now();
+    phase_trace_begin(started);
 
     let image = std::fs::read(image_path).map_err(|e| format!("读取固件失败: {e}"))?;
     if image.len() <= IMAGE_HEADER_SIZE {
@@ -897,10 +1182,10 @@ pub fn run(
     let total = image.len() as u32;
     let crc = crc32_ieee(image);
     let digest: [u8; 32] = Sha256::digest(image).into();
+    let image_sha = hex(&digest);
 
     let mut link = Link::new(serial, cancel);
-    link.flush_input()
-        .map_err(|e| format!("串口不可用: {e}"))?;
+    link.flush_input().map_err(|e| format!("串口不可用: {e}"))?;
     let mut seq = 1u8;
 
     // 握手：让正在运行的 App 复位进入 Bootloader 串口 OTA 模式。
@@ -947,9 +1232,10 @@ pub fn run(
     );
 
     if deny_downgrade {
-        if let (Some(img_v), Some(dev_text)) =
-            (parse_version(&expected_version), status.primary_version.as_deref())
-        {
+        if let (Some(img_v), Some(dev_text)) = (
+            parse_version(&expected_version),
+            status.primary_version.as_deref(),
+        ) {
             if let Some(dev_v) = parse_version(dev_text) {
                 if img_v < dev_v {
                     send_exit(&mut link, &mut seq);
@@ -962,14 +1248,134 @@ pub fn run(
         }
     }
 
-    if status.state != STATE_IDLE {
+    // 协议 v4：优先使用设备当前的会话偏移；设备复位后则用主机侧保存的进度。
+    let resume_hint = if status.protocol_version >= 4 {
+        if status.state == STATE_RECEIVING {
+            if status.total == total && status.received > 0 && status.received <= total {
+                status.received
+            } else {
+                0
+            }
+        } else if status.state == STATE_IDLE {
+            load_resume_offset(app, &image_sha, &status.uid, total).unwrap_or(0)
+        } else {
+            0
+        }
+    } else {
+        0
+    };
+
+    // 协议 v4：设备若已有进行中的会话，尝试从已写偏移继续，避免整包重传。
+    let mut data_offset = 0usize;
+    let mut resumed = false;
+    let mut abort_needed = status.state != STATE_IDLE;
+    let mut resume_error = String::new();
+
+    if resume_hint > 0 {
+        let offset = resume_hint;
+        let prefix: [u8; 32] = Sha256::digest(&image[..offset as usize]).into();
+        let payload = build_start_payload(total, crc, offset, Some(&prefix));
+        emit_progress(
+            app,
+            "start",
+            offset as f64 / total as f64,
+            offset as u64,
+            total as u64,
+            format!("检测到未完成会话，尝试从 {offset} 字节继续..."),
+            true,
+        );
+
+        let start_seq = alloc_seq(&mut seq);
+        for attempt in 0..3 {
+            if cancel.load(Ordering::Acquire) {
+                abort_session(&mut link, &mut seq);
+                return Err(CANCELLED.to_string());
+            }
+            match send_and_wait(
+                &mut link,
+                FRAME_START,
+                start_seq,
+                &payload,
+                START_TIMEOUT,
+                0,
+            ) {
+                Ok(Reply::Ack {
+                    code: ERR_NONE,
+                    next,
+                }) if next == offset => {
+                    resumed = true;
+                    data_offset = offset as usize;
+                    abort_needed = false;
+                    break;
+                }
+                Ok(Reply::Nack {
+                    reason: ERR_BUSY, ..
+                }) => {
+                    // 上一帧 START 的 ACK 丢失时会收到 BUSY；用 QUERY 确认后继续。
+                    if let Ok(s) = query(&mut link, &mut seq) {
+                        if s.state == STATE_RECEIVING && s.total == total && s.received == offset {
+                            resumed = true;
+                            data_offset = offset as usize;
+                            abort_needed = false;
+                            break;
+                        }
+                    }
+                    resume_error = "设备忙".to_string();
+                    break;
+                }
+                Ok(Reply::Nack { reason, .. }) => {
+                    resume_error = reason_text(reason).to_string();
+                    break;
+                }
+                Ok(Reply::Ack { code, next }) => {
+                    resume_error = format!("START 返回 code={code}, next={next}");
+                    break;
+                }
+                Ok(_) => {
+                    resume_error = "START 收到非预期应答".to_string();
+                }
+                Err(e) => {
+                    resume_error = e;
+                }
+            }
+            if attempt < 2 {
+                emit_progress(
+                    app,
+                    "start",
+                    offset as f64 / total as f64,
+                    offset as u64,
+                    total as u64,
+                    format!("续传 START 未确认（{resume_error}），重试..."),
+                    true,
+                );
+            }
+        }
+
+        if !resumed {
+            clear_resume_offset(app);
+            emit_progress(
+                app,
+                "start",
+                0.0,
+                0,
+                total as u64,
+                format!("断点续传未恢复（{resume_error}），改为从头传输"),
+                true,
+            );
+            abort_needed = true;
+        } else {
+            save_resume_offset(app, &image_sha, &status.uid, total, data_offset as u32);
+        }
+    }
+
+    if abort_needed {
         emit_progress(
             app,
             "query",
             0.0,
             0,
             total as u64,
-            "检测到未完成的 OTA 会话，先发送 ABORT",
+            "清理旧 OTA 会话后重新开始",
             true,
         );
         let frame_seq = alloc_seq(&mut seq);
@@ -990,75 +1396,77 @@ pub fn run(
         }
     }
 
-    // START：镜像总长 + 整镜像 CRC32，设备擦除副槽后返回 ACK(0, 0)
-    emit_progress(
-        app,
-        "start",
-        0.0,
-        0,
-        total as u64,
-        "发送 START，设备正在擦除 Secondary 副槽所需扇区（可能需要数秒）...",
-        true,
-    );
-    let mut start_payload = Vec::with_capacity(8);
-    start_payload.extend_from_slice(&total.to_le_bytes());
-    start_payload.extend_from_slice(&crc.to_le_bytes());
-    let start_seq = alloc_seq(&mut seq);
-    let mut start_error = String::new();
-    let mut started_ok = false;
-    for attempt in 0..3 {
-        if cancel.load(Ordering::Acquire) {
-            abort_session(&mut link, &mut seq);
-            return Err(CANCELLED.to_string());
-        }
-        match send_and_wait(
-            &mut link,
-            FRAME_START,
-            start_seq,
-            &start_payload,
-            START_TIMEOUT,
+    if !resumed {
+        // START：镜像总长 + 整镜像 CRC32，设备擦除副槽后返回 ACK(0, 0)
+        emit_progress(
+            app,
+            "start",
+            0.0,
             0,
-        ) {
-            Ok(Reply::Ack { code: ERR_NONE, .. }) => {
-                started_ok = true;
-                break;
+            total as u64,
+            "发送 START，设备正在擦除 Secondary 副槽所需扇区（可能需要数秒）...",
+            true,
+        );
+        let start_payload = build_start_payload(total, crc, 0, None);
+        let start_seq = alloc_seq(&mut seq);
+        let mut start_error = String::new();
+        let mut started_ok = false;
+        for attempt in 0..3 {
+            if cancel.load(Ordering::Acquire) {
+                abort_session(&mut link, &mut seq);
+                return Err(CANCELLED.to_string());
             }
-            // 此前已确认设备 IDLE，BUSY 只可能是自己上一帧 START 的 ACK 丢失。
-            Ok(Reply::Nack { reason: ERR_BUSY, .. }) => {
-                started_ok = true;
-                break;
-            }
-            Ok(Reply::Nack { reason, .. }) => {
-                return Err(format!("START 被拒绝：{}", reason_text(reason)));
-            }
-            Ok(Reply::Ack { code, .. }) => return Err(format!("START 返回错误码 {code}")),
-            Ok(_) => start_error = "START 收到非预期应答".to_string(),
-            Err(e) => start_error = e,
-        }
-        if attempt < 2 {
-            emit_progress(
-                app,
-                "start",
-                0.0,
+            match send_and_wait(
+                &mut link,
+                FRAME_START,
+                start_seq,
+                &start_payload,
+                START_TIMEOUT,
                 0,
-                total as u64,
-                format!("START 未确认（{start_error}），重试..."),
-                true,
-            );
+            ) {
+                Ok(Reply::Ack { code: ERR_NONE, .. }) => {
+                    started_ok = true;
+                    break;
+                }
+                // 此前已确认设备 IDLE，BUSY 只可能是自己上一帧 START 的 ACK 丢失。
+                Ok(Reply::Nack {
+                    reason: ERR_BUSY, ..
+                }) => {
+                    started_ok = true;
+                    break;
+                }
+                Ok(Reply::Nack { reason, .. }) => {
+                    return Err(format!("START 被拒绝：{}", reason_text(reason)));
+                }
+                Ok(Reply::Ack { code, .. }) => return Err(format!("START 返回错误码 {code}")),
+                Ok(_) => start_error = "START 收到非预期应答".to_string(),
+                Err(e) => start_error = e,
+            }
+            if attempt < 2 {
+                emit_progress(
+                    app,
+                    "start",
+                    0.0,
+                    0,
+                    total as u64,
+                    format!("START 未确认（{start_error}），重试..."),
+                    true,
+                );
+            }
         }
-    }
-    if !started_ok {
-        return Err(fail_with_abort(
-            &mut link,
-            &mut seq,
-            format!("START 失败：{start_error}"),
-        ));
+        if !started_ok {
+            return Err(fail_with_abort(
+                &mut link,
+                &mut seq,
+                format!("START 失败：{start_error}"),
+            ));
+        }
     }
 
     // DATA：每块最多 1020 字节（设备帧 payload 上限 1024，含 4 字节 offset）
     // Stop-and-Wait；最后一块至少 8 字节
-    let mut offset = 0usize;
-    let mut last_log_percent = 0u32;
+    let mut offset = data_offset;
+    let mut last_log_percent = ((offset as f64 / total as f64) * 100.0) as u32;
     while offset < image.len() {
         if cancel.load(Ordering::Acquire) {
             abort_session(&mut link, &mut seq);
@@ -1102,6 +1510,7 @@ pub fn run(
             ));
         }
         offset = next;
+        save_resume_offset(app, &image_sha, &status.uid, total, offset as u32);
 
         let progress = offset as f64 / total as f64;
         let percent = (progress * 100.0).floor() as u32;
@@ -1135,19 +1544,15 @@ pub fn run(
     end_payload.extend_from_slice(&crc.to_le_bytes());
     end_payload.extend_from_slice(&digest);
     let end_seq = alloc_seq(&mut seq);
-    match send_and_wait(
-        &mut link,
-        FRAME_END,
-        end_seq,
-        &end_payload,
-        END_TIMEOUT,
-        2,
-    ) {
+    match send_and_wait(&mut link, FRAME_END, end_seq, &end_payload, END_TIMEOUT, 2) {
         Ok(Reply::Ack { code: ERR_NONE, .. }) => {}
         // END 的 ACK 丢失后重发会得到 NO_SESSION：用 QUERY 确认已进入 READY
-        Ok(Reply::Nack { reason: ERR_NO_SESSION, .. }) => {
-            let status = query(&mut link, &mut seq)
-                .map_err(|e| fail_with_abort(&mut link, &mut seq, e))?;
+        Ok(Reply::Nack {
+            reason: ERR_NO_SESSION,
+            ..
+        }) => {
+            let status =
+                query(&mut link, &mut seq).map_err(|e| fail_with_abort(&mut link, &mut seq, e))?;
             if status.state != STATE_READY {
                 return Err(fail_with_abort(
                     &mut link,
@@ -1168,6 +1573,8 @@ pub fn run(
         }
         Err(e) => return Err(fail_with_abort(&mut link, &mut seq, e)),
     }
+    // 镜像已通过设备完整性校验，后续只剩 APPLY，清除续传记录。
+    clear_resume_offset(app);
 
     // APPLY：设备标记 pending 后复位。ACK 可能来不及发出，超时按"已触发重启"处理。
     emit_progress(
@@ -1258,6 +1665,20 @@ mod tests {
     #[test]
     fn crc32_ieee_known_vector() {
         assert_eq!(crc32_ieee(b"123456789"), 0xCBF4_3926);
+    }
+
+    #[test]
+    fn start_payload_full_and_resume() {
+        let full = build_start_payload(0x1234, 0xAABB_CCDD, 0, None);
+        assert_eq!(full.len(), 8);
+        assert_eq!(&full[0..4], &0x1234u32.to_le_bytes()[..]);
+        assert_eq!(&full[4..8], &0xAABB_CCDDu32.to_le_bytes()[..]);
+
+        let prefix = [0x5Au8; 32];
+        let resume = build_start_payload(0x1234, 0xAABB_CCDD, 0x100, Some(&prefix));
+        assert_eq!(resume.len(), 44);
+        assert_eq!(&resume[8..12], &0x100u32.to_le_bytes()[..]);
+        assert_eq!(&resume[12..44], &prefix[..]);
     }
 
     #[test]

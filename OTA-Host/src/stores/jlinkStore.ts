@@ -16,6 +16,8 @@ interface JLinkStore {
   reading: boolean;
   progress: number;
   result: MemoryReadResult | null;
+  /** 每次读取成功后自增，驱动十六进制视图重建分页缓存 */
+  resultVersion: number;
   error: string | null;
 
   setAddress: (value: string) => void;
@@ -34,6 +36,7 @@ export const useJLinkStore = create<JLinkStore>()(
       reading: false,
       progress: 0,
       result: null,
+      resultVersion: 0,
       error: null,
 
       setAddress: (address) => set({ address }),
@@ -80,9 +83,9 @@ export const useJLinkStore = create<JLinkStore>()(
             length,
             output_path: outputPath ?? null,
           });
-          set({ result, progress: 100 });
+          set({ result, resultVersion: get().resultVersion + 1, progress: 100 });
 
-          const target = result.output_path ? `已保存到 ${result.output_path}` : "仅预览";
+          const target = outputPath ? `已保存到 ${outputPath}` : "已载入十六进制视图";
           addLog(
             "success",
             `读取完成: ${formatHex(address, 8)} + ${formatBytes(length)}（${result.elapsed_ms} ms，${target}）`
