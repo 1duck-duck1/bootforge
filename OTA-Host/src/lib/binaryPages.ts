@@ -17,7 +17,7 @@ function decodeBase64(data: string): Uint8Array {
   return bytes;
 }
 
-class BinaryPageCache {
+export class BinaryPageCache {
   private path: string | null = null;
   private pages = new Map<number, Uint8Array>();
   private order: number[] = [];

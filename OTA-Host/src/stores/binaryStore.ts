@@ -39,6 +39,8 @@ interface BinaryStore {
   /** 页面加载 / 编辑后自增，驱动 HexView 重绘 */
   version: number;
   caret: number;
+  /** 每次定位请求自增（含重复点击同一位置），驱动十六进制视图重新滚动 */
+  caretSeq: number;
   edits: Map<number, number>;
   editCount: number;
   search: BinarySearchState;
@@ -107,6 +109,7 @@ export const useBinaryStore = create<BinaryStore>((set, get) => ({
   error: null,
   version: 0,
   caret: 0,
+  caretSeq: 0,
   edits: new Map(),
   editCount: 0,
   search: emptySearch(),
@@ -174,9 +177,8 @@ export const useBinaryStore = create<BinaryStore>((set, get) => ({
     const size = get().info?.size ?? 0;
     if (size === 0) return;
     const clamped = Math.max(0, Math.min(offset, size - 1));
-    if (clamped !== get().caret) {
-      set({ caret: clamped });
-    }
+    // 即使偏移未变也自增序号：重复点击同一结构时也能重新滚回可见区域。
+    set((state) => ({ caret: clamped, caretSeq: state.caretSeq + 1 }));
   },
 
   patchByte: (offset, value) => {

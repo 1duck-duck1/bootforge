@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { FileCode2 } from "lucide-react";
 import { FlashContent } from "@/components/flash/FlashContent";
@@ -22,7 +22,20 @@ export function FlashMode() {
   const [isDragging, setIsDragging] = useState(false);
   const setFirmwarePath = useFlashStore((s) => s.setFirmwarePath);
   const inspect = useFlashStore((s) => s.inspect);
+  const firmwarePath = useFlashStore((s) => s.firmwarePath);
+  const imageInfo = useFlashStore((s) => s.imageInfo);
+  const inspecting = useFlashStore((s) => s.inspecting);
   const addLog = useLogStore((s) => s.addLog);
+
+  // 固件路径会持久化，但解析结果不会：重启进入烧录页后自动补一次解析。
+  // 用 ref 记录已尝试的路径，文件失效时避免反复重试。
+  const autoInspectRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!firmwarePath || imageInfo || inspecting) return;
+    if (autoInspectRef.current === firmwarePath) return;
+    autoInspectRef.current = firmwarePath;
+    void inspect();
+  }, [firmwarePath, imageInfo, inspecting, inspect]);
 
   useEffect(() => {
     // 浏览器预览没有 Tauri 拖放接口

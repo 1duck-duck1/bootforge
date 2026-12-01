@@ -26,6 +26,7 @@ export function HexView() {
   const size = useBinaryStore((s) => s.info?.size ?? 0);
   const version = useBinaryStore((s) => s.version);
   const caret = useBinaryStore((s) => s.caret);
+  const caretSeq = useBinaryStore((s) => s.caretSeq);
   const edits = useBinaryStore((s) => s.edits);
   const regions = useBinaryStore((s) => s.regions);
   const search = useBinaryStore((s) => s.search);
@@ -65,7 +66,7 @@ export function HexView() {
     }
   }, [path]);
 
-  // 光标跳转后保证可见（搜索 / 结构跳转）
+  // 光标跳转后保证可见（搜索 / 结构跳转）；重复点击同一位置也会重新滚动
   useEffect(() => {
     const element = containerRef.current;
     if (!element) return;
@@ -75,7 +76,7 @@ export function HexView() {
     } else if (rowTop + ROW_HEIGHT > element.scrollTop + element.clientHeight) {
       element.scrollTop = rowTop + ROW_HEIGHT - element.clientHeight;
     }
-  }, [caret]);
+  }, [caret, caretSeq]);
 
   // 只请求视口覆盖的页
   useEffect(() => {

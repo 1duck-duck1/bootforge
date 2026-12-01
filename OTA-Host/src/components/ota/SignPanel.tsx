@@ -239,26 +239,26 @@ export function SignPanel() {
                 </span>
               </div>
 
-              <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[10.5px] text-muted-foreground">
-                <span>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10.5px] text-muted-foreground">
+                <span className="whitespace-nowrap">
                   镜像体 <span className="terminal-font text-foreground">{formatBytes(imageInfo.image_size)}</span>
                 </span>
-                <span>
+                <span className="whitespace-nowrap">
                   加载地址{" "}
                   <span className="terminal-font text-foreground">
                     0x{imageInfo.load_addr.toString(16).toUpperCase()}
                   </span>
                 </span>
-                <span>
+                <span className="whitespace-nowrap">
                   Header{" "}
                   <span className="terminal-font text-foreground">
                     0x{imageInfo.header_size.toString(16).toUpperCase()}
                   </span>
                 </span>
-                <span>
+                <span className="whitespace-nowrap">
                   文件 <span className="terminal-font text-foreground">{formatBytes(imageInfo.file_size)}</span>
                 </span>
-                <span>
+                <span className="whitespace-nowrap">
                   安全计数{" "}
                   <span className="terminal-font text-foreground">
                     {imageInfo.security_counter ?? "缺失"}
