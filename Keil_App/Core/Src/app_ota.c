@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "app_ota.h"
+#include "app_confirm.h"
 #include "main.h"
 #include "usart.h"
 #include "SEGGER_RTT.h"
@@ -124,7 +125,10 @@ int app_ota_poll(uint8_t *ch)
             hs_pos++;
             if (hs_seq[hs_pos] == '\0') {
                 hs_pos = 0;
-                request_boot_ota();
+                /* 测试镜像确认前不允许复位，否则 MCUboot 会回滚。 */
+                if (app_confirm_is_confirmed()) {
+                    request_boot_ota();
+                }
             }
         } else {
             hs_pos = (b == (uint8_t)hs_seq[0]) ? 1U : 0U;

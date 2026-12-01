@@ -109,6 +109,10 @@ static void handle_command(uint8_t ch)
     /* 诊断：HAL_GetTick 停滞说明 SysTick 中断未运行 */
     MCUBOOT_LOG_INF("tick=%u", (unsigned)HAL_GetTick());
     break;
+  case 'c':
+    /* 上位机轮询：新镜像是否已完成自检并确认（1=可安全复位进 Boot）。 */
+    MCUBOOT_LOG_INF("confirm=%d", app_confirm_is_confirmed());
+    break;
   default:
     break;
   }
@@ -173,9 +177,13 @@ int main(void)
      * image_ok trailer flag is written (see app_confirm.c). */
     app_confirm_init();
 
-    MCUBOOT_LOG_INF("keys: [p] mark pending + reboot, [s] swap status, [t] tick");
+    MCUBOOT_LOG_INF("keys: [p] mark pending + reboot, [s] swap status, [c] confirm status, [t] tick");
+#if APP_SELF_TEST_ENABLE
     MCUBOOT_LOG_INF("test images confirm after %u ms of healthy runtime",
                     (unsigned)APP_CONFIRM_SETTLE_MS);
+#else
+    MCUBOOT_LOG_INF("app self-test disabled, test images confirm at boot");
+#endif
 
     /* Demo application: the initialization above is the self-test. A real
      * product should call this after its own power-on self-test. */

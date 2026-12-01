@@ -20,6 +20,16 @@
 
 #include <stdint.h>
 
+/* Application self-test gate (compile-time switch).
+ * 1: a test image waits for app_confirm_mark_ready() and the settle time
+ *    before boot_set_confirmed(); a broken image is reverted by MCUboot.
+ * 0: self-test and settle are skipped, the test image is confirmed right
+ *    after boot. Bring-up only: an image that boots but is broken will NOT
+ *    be reverted. */
+#ifndef APP_SELF_TEST_ENABLE
+#define APP_SELF_TEST_ENABLE          0
+#endif
+
 /* Time the application gets to report itself ready after boot (ms). */
 #ifndef APP_CONFIRM_READY_TIMEOUT_MS
 #define APP_CONFIRM_READY_TIMEOUT_MS  30000U
@@ -40,6 +50,10 @@ void app_confirm_poll(void);
 
 /* Application self-test passed: start the settle timer. */
 void app_confirm_mark_ready(void);
+
+/* 1: no confirmation pending (already confirmed, or not a test image);
+ * 0: test image still waiting for self-test / settle. */
+int app_confirm_is_confirmed(void);
 
 /*
  * Fatal application error. Resets the MCU when the running image is still

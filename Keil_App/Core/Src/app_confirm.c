@@ -30,11 +30,20 @@ void app_confirm_init(void)
     int swap_type = boot_swap_type();
 
     if (swap_type == BOOT_SWAP_TYPE_REVERT) {
+#if (APP_SELF_TEST_ENABLE == 0)
+        /* 自检关闭：启动即确认，跳过 mark_ready / settle，避免下次复位回滚。 */
+        if (boot_set_confirmed() != 0) {
+            app_confirm_reset();
+        }
+        state = APP_CONFIRM_IDLE;
+        MCUBOOT_LOG_INF("self-test disabled, test image confirmed at boot");
+#else
         state = APP_CONFIRM_WAIT_READY;
         state_start = HAL_GetTick();
         MCUBOOT_LOG_INF("test image running, ready timeout %u ms, settle %u ms",
                         (unsigned)APP_CONFIRM_READY_TIMEOUT_MS,
                         (unsigned)APP_CONFIRM_SETTLE_MS);
+#endif
     } else {
         state = APP_CONFIRM_IDLE;
         MCUBOOT_LOG_INF("swap_type=%d, no confirmation pending", swap_type);
@@ -70,6 +79,11 @@ void app_confirm_mark_failed(void)
     }
 
     app_confirm_reset();
+}
+
+int app_confirm_is_confirmed(void)
+{
+    return state == APP_CONFIRM_IDLE ? 1 : 0;
 }
 
 void app_confirm_poll(void)
