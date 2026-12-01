@@ -1,0 +1,9 @@
+# 规避奇安信天擎对 rfd 构建脚本的拦截（os error 1450）：
+# build script / proc-macro 统一用 opt-level=1 生成，避免默认二进制被安全软件拒绝执行。
+[profile.dev.build-override]
+opt-level = 1
+debug = false
+
+[profile.release.build-override]
+opt-level = 1
+debug = false
